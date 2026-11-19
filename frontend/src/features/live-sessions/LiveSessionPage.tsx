@@ -58,7 +58,6 @@ import { watchCompaction } from './compactionWatch'
 import LiveSessionFeatures from './LiveSessionFeatures'
 import { sessionGoalFromEntries, type SessionGoalSummary, type SessionGoalWorkItem } from './sessionGoal'
 import LiveSubagentPanel from './LiveSubagentPanel'
-import LiveSubagentStrip from './LiveSubagentStrip'
 import LiveSubagentRecordPanel from './LiveSubagentRecordPanel'
 import { projectSubagentSessions } from './subagentSessions'
 import type { ProjectionRecord } from './subagentProjection'
@@ -3093,24 +3092,6 @@ export default function LiveSessionPage() {
             <button type="button" onClick={refreshNow} className="rounded border border-border bg-bg px-2 py-0.5 text-2xs text-muted hover:border-accent hover:text-accent" title="重新拉取会话列表和当前对话内容（快捷键 Alt+R）">刷新</button>
           </div>
         </div>
-        <LiveSubagentStrip
-          items={childItems.map(item => ({ ...item, label: item.session ? sessionTitles[item.session.processInstanceId] || item.label : item.label }))}
-          focusedId={childItems.find(item => item.session?.processInstanceId === focusedSubagentId)?.id || (typeof focusedSubagentRecord?.workId === 'string' ? focusedSubagentRecord.workId : typeof focusedSubagentRecord?.id === 'string' ? focusedSubagentRecord.id : undefined)}
-          confirmCloseId={childCloseConfirm}
-          closingIds={closingChildIds}
-          onFocus={item => {
-            setChildCloseConfirm(undefined)
-            setFocusedWorkflow(undefined)
-            if (item.session) {
-              setFocusedSubagentRecord(undefined)
-              setFocusedSubagentId(item.session.processInstanceId)
-            } else if (item.record) {
-              setFocusedSubagentId(undefined)
-              setFocusedSubagentRecord(item.record)
-            }
-          }}
-          onStop={item => { if (item.session) void closeChildSession(item.session) }}
-        />
         {state.error && <div className="px-4 py-2 bg-danger-subtle text-danger text-xs border-b border-danger">{state.error}</div>}
         {voiceError && <div className="flex items-center gap-2 border-b border-danger bg-danger-subtle px-4 py-2 text-xs text-danger">
           <span className="min-w-0 flex-1 truncate" title={voiceError}>语音输出：{voiceError}</span>
@@ -3215,6 +3196,21 @@ export default function LiveSessionPage() {
                   onBtwAbort={() => { void btwCommand({ type: 'abort' }).catch(() => {}) }}
                   onBtwRefreshParent={() => { void btwCommand({ type: 'refresh-parent' }).catch(() => {}) }}
                   onOpenWorkflow={workflow => { setFocusedSubagentId(undefined); setFocusedSubagentRecord(undefined); setFocusedWorkflow(workflow) }}
+                  subagentItems={childItems.map(item => ({ ...item, label: item.session ? sessionTitles[item.session.processInstanceId] || item.label : item.label }))}
+                  onOpenSubagent={item => {
+                    setChildCloseConfirm(undefined)
+                    setFocusedWorkflow(undefined)
+                    if (item.session) {
+                      setFocusedSubagentRecord(undefined)
+                      setFocusedSubagentId(item.session.processInstanceId)
+                    } else if (item.record) {
+                      setFocusedSubagentId(undefined)
+                      setFocusedSubagentRecord(item.record)
+                    }
+                  }}
+                  onStopSubagent={item => { if (item.session) void closeChildSession(item.session) }}
+                  stoppingSubagentIds={closingChildIds}
+                  confirmStopSubagentId={childCloseConfirm}
                   goal={sessionGoalSummary}
                   goalLoaded={detail !== undefined}
                   goalBusy={busy}

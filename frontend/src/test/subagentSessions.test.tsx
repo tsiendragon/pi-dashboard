@@ -2,7 +2,6 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { LiveSessionSummary } from '@shared/live-sessions'
 import { projectSubagentSessions, subagentGroups } from '../features/live-sessions/subagentSessions'
-import LiveSubagentStrip from '../features/live-sessions/LiveSubagentStrip'
 import LiveSubagentRecordPanel from '../features/live-sessions/LiveSubagentRecordPanel'
 import LiveSubagentPanel from '../features/live-sessions/LiveSubagentPanel'
 
@@ -59,29 +58,6 @@ describe('subagent task/session projection', () => {
 })
 
 describe('subagent grouped UI', () => {
-  it('folds twenty completed results while keeping every result selectable', () => {
-    const items = projectSubagentSessions([], { conversations: { items: Array.from({ length: 20 }, (_, i) => ({
-      id: `task-${i}`, label: `检查 ${i}`, latestRunStatus: 'completed', status: 'idle',
-    })) } })
-    const onFocus = vi.fn()
-    const { container } = render(<LiveSubagentStrip items={items} onFocus={onFocus} onStop={() => {}} />)
-    // Records without a live process hide themselves; 恢复 brings the history back.
-    fireEvent.click(screen.getByRole('button', { name: '恢复收起的记录' }))
-    expect(screen.queryByText(/运行中 ·/)).toBeNull()
-    expect(container.querySelector('details')?.open).toBe(false)
-    expect(screen.getByText('已完成 · 20')).toBeInTheDocument()
-    fireEvent.click(screen.getByText('检查 0'))
-    expect(onFocus).toHaveBeenCalledWith(items[0])
-  })
-
-  it('shows an explicit second-step stop button instead of conflating stop and collapse', () => {
-    const items = projectSubagentSessions([{ ...child(), status: 'running' }], {})
-    const { rerender } = render(<LiveSubagentStrip items={items} onFocus={() => {}} onStop={() => {}} />)
-    expect(screen.getByRole('button', { name: '停止子助手：子助手' })).toHaveTextContent('停止')
-    rerender(<LiveSubagentStrip items={items} confirmCloseId="proc-1" onFocus={() => {}} onStop={() => {}} />)
-    expect(screen.getByRole('button', { name: '停止子助手：子助手' })).toHaveTextContent('确认停止')
-  })
-
   it('does not keep a finished subagent in 运行中 just because its launch record says queued', () => {
     // `subagent_start` leaves status=queued behind forever when the caller never asks for
     // `subagent_results`; those rows have no live process and cannot be collapsed.
@@ -100,56 +76,6 @@ describe('subagent grouped UI', () => {
     // An explicit active run is proof of work even before this browser has its session.
     const retrying = projectSubagentSessions([], { conversations: { items: [{ id: 'work-3', label: '重试中', status: 'queued', activeRunId: 'run-3' }] } })
     expect(retrying[0].bucket).toBe('active')
-  })
-
-  it('folds failures automatically, allows reversible dismissal without stopping, and reveals a retry', () => {
-    const feature = { conversations: { items: [{ id: 'failed', label: '失败任务', latestRunStatus: 'failed', error: 'boom' }] } }
-    const items = projectSubagentSessions([], feature)
-    const onStop = vi.fn()
-    const onFocus = vi.fn()
-    const { container, rerender } = render(<LiveSubagentStrip items={items} onFocus={onFocus} onStop={onStop} />)
-    expect(container.querySelector('details')?.open).toBe(false)
-    fireEvent.click(screen.getByText('执行失败 · 1（展开查看原因）'))
-    fireEvent.click(screen.getByText('失败任务'))
-    expect(onFocus).toHaveBeenCalledWith(items[0])
-    fireEvent.click(screen.getByRole('button', { name: '收起记录：失败任务' }))
-    expect(screen.queryByText('失败任务')).toBeNull()
-    expect(onStop).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: '恢复收起的记录' }))
-    expect(screen.getByText('失败任务')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '收起记录：失败任务' }))
-    const retry = projectSubagentSessions([], { conversations: { items: [{ ...feature.conversations.items[0], activeRunId: 'retry' }] } })
-    rerender(<LiveSubagentStrip items={retry} onFocus={onFocus} onStop={onStop} />)
-    expect(screen.getByText('失败任务')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '收起记录：失败任务' })).toBeNull()
-    expect(screen.getByText('运行中 · 1')).toBeInTheDocument()
-  })
-
-  it('auto-collapses records whose process is gone and restores them on request', () => {
-    const items = projectSubagentSessions([], { conversations: { items: [
-      { id: 'done', label: '完成的任务', latestRunStatus: 'completed' },
-      { id: 'orphan', label: '残留的启动记录', status: 'queued' },
-    ] } })
-    render(<LiveSubagentStrip items={items} onFocus={() => {}} onStop={() => {}} />)
-
-    expect(screen.queryByText('完成的任务')).toBeNull()
-    expect(screen.queryByText('残留的启动记录')).toBeNull()
-    expect(screen.getByText('已收起 · 2（无实时连接的记录会自动收起；历史未删除）')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: '恢复收起的记录' }))
-    expect(screen.getByText('完成的任务')).toBeInTheDocument()
-    expect(screen.getByText('残留的启动记录')).toBeInTheDocument()
-  })
-
-  it('auto-collapses an unknown record without claiming that it stopped', () => {
-    const items = projectSubagentSessions([], { conversations: { items: [{ id: 'unknown', label: '待确认任务', status: 'idle' }] } })
-    const { container } = render(<LiveSubagentStrip items={items} onFocus={() => {}} onStop={() => {}} />)
-
-    expect(screen.queryByText('待确认任务')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '恢复收起的记录' }))
-    expect(screen.getByText('待确认任务')).toBeInTheDocument()
-    expect(container.querySelector('details')).toBeNull()
-    expect(screen.getByText('状态待确认 · 无实时连接')).toBeInTheDocument()
   })
 
   it('explains missing models and confirmed process exits while preserving the original error', () => {
