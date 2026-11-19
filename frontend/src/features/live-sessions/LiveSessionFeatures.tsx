@@ -8,6 +8,7 @@ import FileBrowser from '../../components/FileBrowser'
 import LineIcon, { type LineIconName } from '../../components/LineIcon'
 import { SupervisorNotificationsSidebarButton } from '../supervisor/SupervisorAgentProvider'
 import { isCollapsedByDefault, projectStatus, projectSubagentSnapshot, stableTaskId, textValue } from './subagentProjection'
+import type { SubagentSessionItem } from './subagentSessions'
 
 type RecordValue = Record<string, unknown>
 
@@ -86,7 +87,7 @@ function SessionAction({ label, icon, disabled, danger, onClick, title, badge, d
   </button>
 }
 
-export default function LiveSessionFeatures({ features, busy, cwd, status, compacting = false, onFileOpen, onOpenBtw, onCloseBtw, onBtwSubmit, onBtwAbort, onBtwRefreshParent, onOpenWorkflow, goal, goalLoaded = true, onGoalSync, goalBusy = false, onCompact, onClear, onReload, onAbort, onSendPrompt }: {
+export default function LiveSessionFeatures({ features, busy, cwd, status, compacting = false, onFileOpen, onOpenBtw, onCloseBtw, onBtwSubmit, onBtwAbort, onBtwRefreshParent, onOpenWorkflow, subagentItems, onOpenSubagent, onStopSubagent, stoppingSubagentIds = [], confirmStopSubagentId, goal, goalLoaded = true, onGoalSync, goalBusy = false, onCompact, onClear, onReload, onAbort, onSendPrompt }: {
   features: Record<string, unknown>
   busy?: boolean
   cwd?: string
@@ -101,6 +102,12 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, compa
   /** Re-snapshot the parent session's context into the side chat. */
   onBtwRefreshParent: () => void
   onOpenWorkflow: (workflow: Record<string, unknown>) => void
+  /** Live child tasks of this session; the rail is the only place they are listed. */
+  subagentItems?: SubagentSessionItem[]
+  onOpenSubagent?: (item: SubagentSessionItem) => void
+  onStopSubagent?: (item: SubagentSessionItem) => void
+  stoppingSubagentIds?: string[]
+  confirmStopSubagentId?: string
   /** Current goal anchor for this session, reactive from its own timeline. */
   goal?: SessionGoalSummary | null
   /** False while the session timeline has not loaded yet. */
@@ -345,11 +352,40 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, compa
       </div>}
     </Feature>
 
-    <Feature title="Subagent / Workflow" icon="subagent" count={conversations.length + workflows.length}>
-      {conversations.length + workflows.length === 0 ? <div className="text-xs text-muted">当前没有 Subagent 或 Workflow 记录。</div> : <div className="space-y-2">
-        {workflows.map((item, index) => { const status = projectStatus(item.status); return <details key={stableTaskId(item, index)} open={!isCollapsedByDefault(item.status) || status === 'attention'} className={`rounded border ${status === 'attention' ? 'border-danger bg-danger-subtle' : 'border-border bg-card'}`}><summary className="cursor-pointer list-none p-2 text-xs"><span className="font-mono text-accent">workflow</span> · {textValue(item.label, textValue(item.id, '未命名'))}<span className={`float-right ${status === 'attention' ? 'text-danger' : 'text-muted'}`}>{projectionStatus(item.status)}</span></summary><button type="button" onClick={() => onOpenWorkflow(item)} className="border-t border-border px-2 py-1.5 text-2xs text-accent hover:underline">打开 Workflow 详情</button></details> })}
-        {conversations.map((item, index) => { const status = projectStatus(item.status); return <div key={stableTaskId(item, index)} className={`rounded border p-2 text-xs ${status === 'attention' ? 'border-danger bg-danger-subtle text-danger' : 'border-border bg-card'}`}><span className="font-mono text-accent">subagent</span> · {textValue(item.label, textValue(item.id, '未命名'))}<span className="float-right">{projectionStatus(item.status)}</span></div> })}
-      </div>}
+    <Feature title="Subagent / Workflow" icon="subagent" count={subagentItems?.length || conversations.length + workflows.length}>
+      {subagentItems?.length
+        ? <div className="space-y-2">
+          {subagentItems.map(item => {
+            const running = item.bucket === 'active' && !!item.session
+            const failed = item.bucket === 'attention' && String(item.status).toLowerCase().includes('fail')
+            const stopping = item.session ? stoppingSubagentIds.includes(item.session.processInstanceId) : false
+            return <div key={item.id} className={`rounded border ${failed ? 'border-danger bg-danger-subtle' : 'border-border bg-card'}`}>
+              <button
+                type="button"
+                onClick={() => onOpenSubagent?.(item)}
+                className="block w-full px-2 py-1 text-left text-xs focus-visible:outline-accent"
+                title={item.label}
+              >
+                <span className={`font-mono ${running ? 'text-accent' : 'text-muted'}`}>{running ? 'running' : 'subagent'}</span> · <span className="break-words">{item.label}</span>
+                <span className={failed ? 'float-right text-danger' : 'float-right text-muted'}>{failed ? '执行失败' : item.bucket === 'active' ? '运行中' : item.bucket === 'attention' ? '需要处理' : item.bucket === 'completed' ? '已完成' : item.bucket === 'stopped' ? '已停止' : '待确认'}</span>
+              </button>
+              {running && item.session && <button
+                type="button"
+                className="w-full border-t border-border px-2 py-1 text-left text-2xs text-muted hover:text-danger focus-visible:outline-accent"
+                disabled={stopping}
+                onClick={() => onStopSubagent?.(item)}
+                title="结束这个子任务的执行会话；不是收起记录"
+              >{stopping ? '正在停止' : item.session.processInstanceId === confirmStopSubagentId ? '确认停止（再点一次）' : '停止'}</button>}
+            </div>
+          })}
+          {workflows.map((item, index) => { const status = projectStatus(item.status); return <details key={stableTaskId(item, index)} open={!isCollapsedByDefault(item.status) || status === 'attention'} className={`rounded border ${status === 'attention' ? 'border-danger bg-danger-subtle' : 'border-border bg-card'}`}><summary className="cursor-pointer list-none p-2 text-xs"><span className="font-mono text-accent">workflow</span> · {textValue(item.label, textValue(item.id, '未命名'))}<span className={`float-right ${status === 'attention' ? 'text-danger' : 'text-muted'}`}>{projectionStatus(item.status)}</span></summary><button type="button" onClick={() => onOpenWorkflow(item)} className="border-t border-border px-2 py-1.5 text-2xs text-accent hover:underline">打开 Workflow 详情</button></details> })}
+        </div>
+        : conversations.length + workflows.length === 0
+          ? <div className="text-xs text-muted">当前没有 Subagent 或 Workflow 记录。</div>
+          : <div className="space-y-2">
+            {workflows.map((item, index) => { const status = projectStatus(item.status); return <details key={stableTaskId(item, index)} open={!isCollapsedByDefault(item.status) || status === 'attention'} className={`rounded border ${status === 'attention' ? 'border-danger bg-danger-subtle' : 'border-border bg-card'}`}><summary className="cursor-pointer list-none p-2 text-xs"><span className="font-mono text-accent">workflow</span> · {textValue(item.label, textValue(item.id, '未命名'))}<span className={`float-right ${status === 'attention' ? 'text-danger' : 'text-muted'}`}>{projectionStatus(item.status)}</span></summary><button type="button" onClick={() => onOpenWorkflow(item)} className="border-t border-border px-2 py-1.5 text-2xs text-accent hover:underline">打开 Workflow 详情</button></details> })}
+            {conversations.map((item, index) => { const status = projectStatus(item.status); return <div key={stableTaskId(item, index)} className={`rounded border p-2 text-xs ${status === 'attention' ? 'border-danger bg-danger-subtle text-danger' : 'border-border bg-card'}`}><span className="font-mono text-accent">subagent</span> · {textValue(item.label, textValue(item.id, '未命名'))}<span className="float-right">{projectionStatus(item.status)}</span></div> })}
+          </div>}
     </Feature>
 
     <div className="flex-1" />
