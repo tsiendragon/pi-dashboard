@@ -87,6 +87,36 @@ function SessionAction({ label, icon, disabled, danger, onClick, title, badge, d
   </button>
 }
 
+/** Compact duration for a running child: 42s / 7m / 2h 10m. */
+function formatElapsed(ms: number): string {
+  const safe = Math.max(0, ms)
+  if (safe < 60_000) return `${Math.max(1, Math.round(safe / 1000))}s`
+  const minutes = Math.floor(safe / 60_000)
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return rest ? `${hours}h ${rest}m` : `${hours}h`
+}
+
+type SubagentFilter = 'all' | 'todo' | 'active' | 'failed' | 'done'
+
+/** Needs a human: ambiguous state or an explicit attention flag. */
+const needsHandling = (item: SubagentSessionItem) => item.bucket === 'attention' || item.bucket === 'unknown'
+const isFailed = (item: SubagentSessionItem) => ['failed', 'failure', 'error'].includes(item.status.trim().toLowerCase())
+const isDone = (item: SubagentSessionItem) => item.bucket === 'completed' || item.bucket === 'stopped'
+
+/** Most urgent first so the rail answers "what needs me" before "what finished". */
+const SUBAGENT_ORDER = (item: SubagentSessionItem): number =>
+  isFailed(item) ? 0 : needsHandling(item) ? 1 : item.bucket === 'active' ? 2 : isDone(item) ? 3 : 4
+
+const SUBAGENT_FILTERS: { id: SubagentFilter; label: string; match: (item: SubagentSessionItem) => boolean }[] = [
+  { id: 'all', label: '全部', match: () => true },
+  { id: 'todo', label: '需要处理', match: needsHandling },
+  { id: 'active', label: '运行中', match: item => item.bucket === 'active' },
+  { id: 'failed', label: '失败', match: isFailed },
+  { id: 'done', label: '已完成', match: isDone },
+]
+
 export default function LiveSessionFeatures({ features, busy, cwd, status, compacting = false, onFileOpen, onOpenBtw, onCloseBtw, onBtwSubmit, onBtwAbort, onBtwRefreshParent, onOpenWorkflow, subagentItems, onOpenSubagent, onStopSubagent, stoppingSubagentIds = [], confirmStopSubagentId, goal, goalLoaded = true, onGoalSync, goalBusy = false, onCompact, onClear, onReload, onAbort, onSendPrompt }: {
   features: Record<string, unknown>
   busy?: boolean
@@ -137,6 +167,15 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, compa
   const conversation = Array.isArray(btw?.conversation) ? btw.conversation.map(record).filter((entry): entry is RecordValue => !!entry) : []
   const [btwDraft, setBtwDraft] = useState('')
   const [btwNotice, setBtwNotice] = useState('')
+  const [subagentFilter, setSubagentFilter] = useState<SubagentFilter>('all')
+  /** Ticks once a second only while a child is running, so "已运行" stays honest. */
+  const [now, setNow] = useState(() => Date.now())
+  const hasRunningSubagent = (subagentItems ?? []).some(item => item.bucket === 'active')
+  useEffect(() => {
+    if (!hasRunningSubagent) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [hasRunningSubagent])
   const btwStatus = String(btw?.status || 'closed')
   const btwOpen = btwStatus === 'ready' || btwStatus === 'busy'
   const btwStarting = btwStatus === 'starting'
@@ -355,29 +394,63 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, compa
     <Feature title="Subagent / Workflow" icon="subagent" count={subagentItems?.length || conversations.length + workflows.length}>
       {subagentItems?.length
         ? <div className="space-y-2">
-          {subagentItems.map(item => {
-            const running = item.bucket === 'active' && !!item.session
-            const failed = item.bucket === 'attention' && String(item.status).toLowerCase().includes('fail')
-            const stopping = item.session ? stoppingSubagentIds.includes(item.session.processInstanceId) : false
-            return <div key={item.id} className={`rounded border ${failed ? 'border-danger bg-danger-subtle' : 'border-border bg-card'}`}>
-              <button
+          <div className="flex flex-wrap gap-1" role="group" aria-label="筛选子任务">
+            {SUBAGENT_FILTERS.map(filter => {
+              const count = subagentItems.filter(filter.match).length
+              const selected = filter.id === subagentFilter
+              return <button
+                key={filter.id}
                 type="button"
-                onClick={() => onOpenSubagent?.(item)}
-                className="block w-full px-2 py-1 text-left text-xs focus-visible:outline-accent"
-                title={item.label}
-              >
-                <span className={`font-mono ${running ? 'text-accent' : 'text-muted'}`}>{running ? 'running' : 'subagent'}</span> · <span className="break-words">{item.label}</span>
-                <span className={failed ? 'float-right text-danger' : 'float-right text-muted'}>{failed ? '执行失败' : item.bucket === 'active' ? '运行中' : item.bucket === 'attention' ? '需要处理' : item.bucket === 'completed' ? '已完成' : item.bucket === 'stopped' ? '已停止' : '待确认'}</span>
-              </button>
-              {running && item.session && <button
-                type="button"
-                className="w-full border-t border-border px-2 py-1 text-left text-2xs text-muted hover:text-danger focus-visible:outline-accent"
-                disabled={stopping}
-                onClick={() => onStopSubagent?.(item)}
-                title="结束这个子任务的执行会话；不是收起记录"
-              >{stopping ? '正在停止' : item.session.processInstanceId === confirmStopSubagentId ? '确认停止（再点一次）' : '停止'}</button>}
-            </div>
-          })}
+                onClick={() => setSubagentFilter(filter.id)}
+                aria-pressed={selected}
+                className={`rounded border px-2 py-0.5 text-2xs focus-visible:outline-accent ${selected ? 'border-accent bg-accent-subtle text-accent' : 'border-border bg-card text-muted hover:text-text'}`}
+              >{filter.label}{count > 0 ? ` ${count}` : ''}</button>
+            })}
+          </div>
+          {(() => {
+            const sorted = [...subagentItems].sort((left, right) => {
+              const order = SUBAGENT_ORDER(left) - SUBAGENT_ORDER(right)
+              if (order !== 0) return order
+              return (right.updatedAt ?? right.startedAt ?? 0) - (left.updatedAt ?? left.startedAt ?? 0)
+            })
+            const matcher = SUBAGENT_FILTERS.find(filter => filter.id === subagentFilter)?.match ?? (() => true)
+            const shown = sorted.filter(matcher)
+            if (shown.length === 0) return <div className="px-1 py-2 text-2xs text-muted">这个筛选下没有任务。</div>
+            return <>
+              {shown.map(item => {
+                const running = item.bucket === 'active' && !!item.session
+                const failed = isFailed(item)
+                const holding = needsHandling(item)
+                const stopping = item.session ? stoppingSubagentIds.includes(item.session.processInstanceId) : false
+                const elapsed = running
+                  ? (item.startedAt ? `已运行 ${formatElapsed(now - item.startedAt)}` : undefined)
+                  : (item.updatedAt ? `最后更新 ${formatElapsed(now - item.updatedAt)} 前` : undefined)
+                const border = failed ? 'border-danger bg-danger-subtle' : holding ? 'border-warn bg-warn-subtle' : 'border-border bg-card'
+                return <div key={item.id} className={`rounded border ${border}`}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenSubagent?.(item)}
+                    className="block w-full px-2 py-1 text-left text-xs focus-visible:outline-accent"
+                    title={item.label}
+                  >
+                    <div className="flex items-baseline gap-2">
+                      <span className={`shrink-0 font-mono ${running ? 'text-accent' : 'text-muted'}`}>{running ? 'running' : 'subagent'}</span>
+                      <span className="min-w-0 flex-1 break-words">{item.label}</span>
+                      <span className={`shrink-0 ${failed ? 'text-danger' : holding ? 'text-warn' : 'text-muted'}`}>{failed ? '执行失败' : item.bucket === 'active' ? '运行中' : holding ? '需要处理' : item.bucket === 'completed' ? '已完成' : item.bucket === 'stopped' ? '已停止' : '待确认'}</span>
+                    </div>
+                    {elapsed && <div className="mt-0.5 text-2xs text-muted">{elapsed}</div>}
+                  </button>
+                  {running && item.session && <button
+                    type="button"
+                    className="w-full border-t border-border px-2 py-1 text-left text-2xs text-muted hover:text-danger focus-visible:outline-accent"
+                    disabled={stopping}
+                    onClick={() => onStopSubagent?.(item)}
+                    title="结束这个子任务的执行会话；不是收起记录"
+                  >{stopping ? '正在停止' : item.session.processInstanceId === confirmStopSubagentId ? '确认停止（再点一次）' : '停止'}</button>}
+                </div>
+              })}
+            </>
+          })()}
           {workflows.map((item, index) => { const status = projectStatus(item.status); return <details key={stableTaskId(item, index)} open={!isCollapsedByDefault(item.status) || status === 'attention'} className={`rounded border ${status === 'attention' ? 'border-danger bg-danger-subtle' : 'border-border bg-card'}`}><summary className="cursor-pointer list-none p-2 text-xs"><span className="font-mono text-accent">workflow</span> · {textValue(item.label, textValue(item.id, '未命名'))}<span className={`float-right ${status === 'attention' ? 'text-danger' : 'text-muted'}`}>{projectionStatus(item.status)}</span></summary><button type="button" onClick={() => onOpenWorkflow(item)} className="border-t border-border px-2 py-1.5 text-2xs text-accent hover:underline">打开 Workflow 详情</button></details> })}
         </div>
         : conversations.length + workflows.length === 0

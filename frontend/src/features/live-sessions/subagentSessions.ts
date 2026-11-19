@@ -11,6 +11,10 @@ export interface SubagentSessionItem {
   bucket: ProjectionStatus
   session?: LiveSessionSummary
   record?: ProjectionRecord
+  /** Wall clock when the live child process started; the only honest source for "running for". */
+  startedAt?: number
+  /** Last update from the workbench record; used when the process is gone. */
+  updatedAt?: number
 }
 
 /** A transport connection is not a task result. Match only explicit task/session identifiers. */
@@ -63,14 +67,17 @@ export function projectSubagentSessions(
     const projected = projectStatus(status)
     const orphanedActive = projected === 'active' && !live && !textValue(item.activeRunId)
     result.push({ id, label: textValue(item.label) || textValue(item.task) || '子助手',
-      status, bucket: orphanedActive ? 'stopped' : projected, session: live, record: item })
+      status, bucket: orphanedActive ? 'stopped' : projected, session: live, record: item,
+      ...(typeof live?.startedAt === 'number' ? { startedAt: live.startedAt } : {}),
+      ...(typeof item.updatedAt === 'number' ? { updatedAt: item.updatedAt } : {}) })
   }
   for (const session of remaining) {
     const id = session.subagentWorkId || session.sessionId
     if (seen.has(id)) continue
     seen.add(id)
     const status = taskStatuses[session.subagentWorkId || ''] || (session.status === 'running' ? 'running' : 'unknown')
-    result.push({ id, label: session.sessionName || '子助手', status, bucket: projectStatus(status), session })
+    result.push({ id, label: session.sessionName || '子助手', status, bucket: projectStatus(status), session,
+      ...(typeof session.startedAt === 'number' ? { startedAt: session.startedAt } : {}) })
   }
   return result
 }
