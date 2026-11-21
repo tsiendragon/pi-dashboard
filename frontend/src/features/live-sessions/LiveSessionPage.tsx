@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import type { BtwFeatureCommand, LiveSessionDetail, LiveSessionImage, LiveSessionModelOption, LiveSessionSummary } from '@shared/live-sessions'
+import type { BtwFeatureCommand, LiveSessionDetail, LiveSessionImage, LiveSessionModelOption, LiveSessionSummary, LiveSessionUiRequest } from '@shared/live-sessions'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import MaterialIcon from '../../components/MaterialIcon'
 import DocumentPreviewModal from '../../components/DocumentPreviewModal'
@@ -29,6 +29,7 @@ import {
   selectLiveSession,
   setLiveSessionError,
   dismissSessionNotifications,
+  uiAnswered,
 } from '../../store/liveSessionsSlice'
 import { liveSessionApi, LiveSessionApiError } from './api'
 import LiveSessionComposer from './LiveSessionComposer'
@@ -72,7 +73,10 @@ import { displayWorktreePath } from '../../utils/displayPath'
 import { copyText } from '../../utils/clipboard'
 import LiveSessionsList from './LiveSessionsList'
 import ContextInspector from './ContextInspector'
+import LiveQueueBar, { LiveApprovalCard } from './LiveApprovalQueue'
+import LiveAuditDialog from './LiveAuditDialog'
 import { PendingDeliveryBar, pendingDeliveries, pendingDeliveryLabel, pendingDeliveryOf, pendingDeliveryTitle, queuedDeliveryFor } from './pendingDelivery'
+import { hasConfirmationMarker } from '../supervisor/pendingConfirmation'
 import { forkLiveSessionAtStep } from './forkPlacement'
 import { useLiveSessionsRefresh } from './LiveSessionsRuntime'
 
@@ -590,10 +594,12 @@ export function groupLiveToolEntries(
         ...existing,
         ...item,
         key: existing.key,
-        // Keep the parent call as the render anchor; its result is already in
-        // toolStates. A result-only anchor is suppressed by TimelineEntry.
-        entry: existing.toolName === 'run_code' && existing.source === 'call' ? existing.entry : item.entry,
-        index: existing.toolName === 'run_code' && existing.source === 'call' ? existing.index : item.index,
+        // Keep every parent call as the render anchor, not only run_code.
+        // For single calls flush() emits this entry directly; replacing it with
+        // a toolResult makes TimelineEntry suppress the whole completed card.
+        // The result itself is already available through toolStates.
+        entry: existing.source === 'call' ? existing.entry : item.entry,
+        index: existing.source === 'call' ? existing.index : item.index,
         argsText: item.argsText || existing.argsText,
         detail: item.detail || existing.detail,
         source: existing.source,
@@ -1740,7 +1746,13 @@ function ToolCallCard({ name, toolCallId, argsText, timestamp, state }: { name: 
         ? 'border-accent/40 border-l-accent bg-card'
         : 'border-border bg-card'
   return (
-    <article className={`w-full max-w-full overflow-hidden rounded-lg border border-l-2 ${statusTone}`}>
+    // Same stable hooks as ChatPage's ToolCallBlock: the summary renders a
+    // friendly name, so automated/accessibility selectors need the raw tool id.
+    <article
+      className={`w-full max-w-full overflow-hidden rounded-lg border border-l-2 ${statusTone}`}
+      data-pidash-tool-name={name}
+      data-pidash-tool-status={status === 'success' ? 'ok' : status === 'error' ? 'error' : 'running'}
+    >
       <details>
         <summary className="flex min-w-0 cursor-pointer items-center gap-2 px-2.5 py-1.5 text-left hover:bg-bg-hover">
           <ToolSummaryLine toolName={name} args={argsText} timestamp={result?.timestamp || timestamp} status={status} className="flex-1" />
@@ -2217,6 +2229,13 @@ export default function LiveSessionPage() {
   // normal prompt, so only offer the action when the bridge advertises support.
   const treeCapable = activeId ? state.sessions[activeId]?.capabilities?.includes('session_tree') === true : false
   const notifications = activeId ? state.notifications[activeId] ?? [] : []
+  // Only plain yes/no requests become the in-conversation card. Sudo and free-text prompts
+  // keep their dialog: a password must never be typed into a card, and text needs an editor.
+  const confirmRequests = useMemo(() => {
+    if (!activeId) return []
+    return Object.values(state.pendingUi[activeId] ?? {})
+      .filter(request => request.method === 'confirm' && !hasConfirmationMarker(request))
+  }, [activeId, state.pendingUi])
   const features = useMemo(() => collectLiveFeatures(detail?.entries || []), [detail?.entries])
   const toolStates = useMemo(() => collectToolStates(detail?.entries || []), [detail?.entries])
   // `detail.goal` is the server-cached anchor: it still resolves after a long
@@ -2293,6 +2312,10 @@ export default function LiveSessionPage() {
   const [discardingEntryId, setDiscardingEntryId] = useState<string>()
   const [rewindingEntryId, setRewindingEntryId] = useState<string>()
   const [composerHasDraft, setComposerHasDraft] = useState(false)
+  // Bumped after a send or abort so the queue bar re-reads the bridge instead of guessing.
+  const [queueRevision, setQueueRevision] = useState(0)
+  const [bridgeQueueCount, setBridgeQueueCount] = useState(0)
+  const [auditOpen, setAuditOpen] = useState(false)
   const [rewoundDraft, setRewoundDraft] = useState<{ id: string; text: string }>()
   const [forkNotice, setForkNotice] = useState<string>()
 
@@ -2831,6 +2854,24 @@ export default function LiveSessionPage() {
     await liveSessionApi.command(activeId, { type: 'input', text: GOAL_SYNC_REQUEST, channel: 'web' })
     setCommandNotice('已请求 agent 对照原始需求核对任务锚点的工作项状态')
   })
+  /**
+   * Goal pause/resume/clear are extension commands, so they ride the same shared
+   * input channel as `/effort`; no lease is needed. The command waits for the current
+   * turn to end before mutating, which is why the notice says "请求" rather than
+   * claiming the state already changed.
+   */
+  const setGoalPaused = (paused: boolean) => perform(async () => {
+    if (!activeId) return
+    await liveSessionApi.command(activeId, { type: 'input', text: paused ? '/goal pause' : '/goal resume', channel: 'web' })
+    setCommandNotice(paused ? '已请求暂停目标；当前回合结束后生效' : '已请求恢复目标；当前回合结束后生效')
+  })
+  const clearGoal = () => perform(async () => {
+    if (!activeId) return
+    // The dialog already asked for explicit confirmation, so skip the extension's
+    // own interactive prompt.
+    await liveSessionApi.command(activeId, { type: 'input', text: '/goal clear --yes', channel: 'web' })
+    setCommandNotice('已请求清理目标；当前回合结束后生效')
+  })
   const clearSession = () => perform(async () => {
     if (!activeId) return
     // `/clear` is a REGISTERED extension command (`session-aliases.ts`: wait for idle,
@@ -2935,6 +2976,13 @@ export default function LiveSessionPage() {
     setCommandNotice('已把前台命令转入后台，进程继续运行')
   })
 
+  /** Answers a confirm from the card; the request only disappears once the bridge accepted it. */
+  const answerConfirm = async (request: LiveSessionUiRequest, allow: boolean): Promise<void> => {
+    if (!activeId) return
+    await liveSessionApi.command(activeId, { type: 'answer_ui', id: request.id, value: allow ? 'true' : 'false' })
+    dispatch(uiAnswered({ processInstanceId: activeId, id: request.id }))
+  }
+
   const submit = (text: string, deliverAs?: 'steer' | 'followUp', images?: LiveSessionImage[]) => perform(async () => {
     if (!activeId) return
     const processInstanceId = activeId
@@ -2993,6 +3041,7 @@ export default function LiveSessionPage() {
       await liveSessionApi.command(processInstanceId, { type: 'input', text, channel: 'web', ...(images?.length ? { images } : {}), ...(deliverAs ? { deliverAs } : {}) })
       // 桥已接受（accepted: true）：从“发送中”变成“已排队，等 Pi 取走”。
       if (queuedDelivery) dispatch(liveSessionUserMessageAcknowledged({ processInstanceId, localId }))
+      setQueueRevision(value => value + 1)
     } catch (error) {
       dispatch(liveSessionUserMessageRemoved({ processInstanceId, localId }))
       throw error
@@ -3055,6 +3104,7 @@ export default function LiveSessionPage() {
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+      {auditOpen && activeId && <LiveAuditDialog processInstanceId={activeId} onClose={() => setAuditOpen(false)} load={liveSessionApi.audit} />}
       {sessionSidebarVisible && <LiveSessionsList sessions={sessions} sessionTitles={sessionTitles} subagentStatuses={subagentStatuses} activeId={activeId} onRefresh={refresh} pendingUiCounts={pendingUiCounts} onSelect={id => navigate(`/live-sessions/${encodeURIComponent(id)}`)} />}
       {/* 右栏（LiveSessionFeatures）放在下面那一行里当普通列，不覆盖 main。
           以前它用绝对定位盖在页面右侧全高，会从最顶端把标题栏的右端和白底横线截掉，
@@ -3076,6 +3126,7 @@ export default function LiveSessionPage() {
           <div className="flex shrink-0 items-center gap-1">
             {summary && ownedLeaseId && <button type="button" disabled={busy} onClick={() => { void release().catch(() => {}) }} className="rounded border border-border bg-bg px-2 py-0.5 text-2xs text-muted disabled:opacity-50">释放控制</button>}
             <button type="button" onClick={() => navigate(summary?.sessionFile ? `/live-sessions/graph?file=${encodeURIComponent(summary.sessionFile)}` : '/live-sessions/graph')} className="rounded border border-border bg-bg px-2 py-0.5 text-2xs text-muted hover:border-accent hover:text-accent" title="在会话家族图谱中查看该会话">◈ 在图谱中查看</button>
+            {activeId && <button type="button" onClick={() => setAuditOpen(true)} className="rounded border border-border bg-bg px-2 py-0.5 text-2xs text-muted hover:border-accent hover:text-accent" title="查看这一会话的审批与撤回记录（只读）">审批记录</button>}
             {/* 只读探查：旧会话（Pi 还在跑旧扩展）也保留入口，点开后会直接说明去重载，
                 而不是把这个功能藏起来让人找不到。 */}
             {activeId && (
@@ -3151,7 +3202,21 @@ export default function LiveSessionPage() {
                   <MaterialIcon name="sync" spin className="h-3.5 w-3.5 shrink-0" />
                   <span className="min-w-0 truncate">压缩期间发送的消息会排队，压缩完成后自动发送</span>
                 </div>}
-                <PendingDeliveryBar deliveries={pendingMessages} compacting={!!summary.compacting} />
+                {activeId && <LiveQueueBar
+                  processInstanceId={activeId}
+                  enabled={summary.capabilities?.includes('input_queue') === true}
+                  revision={queueRevision}
+                  onCountChange={setBridgeQueueCount}
+                  onQueue={liveSessionApi.queue}
+                  onWithdraw={liveSessionApi.cancelQueuedItem}
+                />}
+                <LiveApprovalCard requests={confirmRequests} onAnswer={answerConfirm} />
+                {/* The bridge queue is authoritative: once it is visible, this bar only
+                    reports messages that are still being sent, so nothing is counted twice. */}
+                <PendingDeliveryBar
+                  deliveries={bridgeQueueCount > 0 ? pendingMessages.filter(delivery => delivery.state === 'sending') : pendingMessages}
+                  compacting={!!summary.compacting}
+                />
                 <LiveSessionComposer
                   sessionKey={summary.sessionId}
                   restoreDraft={rewoundDraft}
@@ -3189,6 +3254,7 @@ export default function LiveSessionPage() {
                   busy={busy}
                   cwd={summary.canonicalCwd}
                   status={summary.status}
+                  contextUsage={summary.contextUsage}
                   onFileOpen={path => { void handleFileOpen(path) }}
                   onOpenBtw={() => { void btwCommand({ type: 'open' }).catch(() => {}) }}
                   onCloseBtw={() => { void btwCommand({ type: 'close' }).catch(() => {}) }}
@@ -3215,12 +3281,16 @@ export default function LiveSessionPage() {
                   goalLoaded={detail !== undefined}
                   goalBusy={busy}
                   onGoalSync={() => { void syncGoalChecklist().catch(() => {}) }}
+                  onGoalPause={() => { void setGoalPaused(true).catch(() => {}) }}
+                  onGoalResume={() => { void setGoalPaused(false).catch(() => {}) }}
+                  onGoalClear={() => { void clearGoal().catch(() => {}) }}
                   compacting={compactingNow}
                   onCompact={() => { void compact().catch(() => {}) }}
                   onClear={handleClear}
                   onReload={() => { void reload().catch(() => {}) }}
                   onAbort={() => { void abort().catch(() => {}) }}
                   onSendPrompt={text => { void submit(text) }}
+                  onRestartDashboard={() => liveSessionApi.restartDashboard()}
                 />
               </div>
             </div>

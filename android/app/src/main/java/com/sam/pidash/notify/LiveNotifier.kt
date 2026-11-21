@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.sam.pidash.MainActivity
@@ -48,26 +49,77 @@ class LiveNotifier(private val context: Context) {
 
     fun post(alert: LiveAlert) {
         if (!canNotify()) return
+        if (!prefs.allows(alert.kind)) return
+        if (prefs.inQuietHours(java.time.LocalTime.now().let { it.hour * 60 + it.minute })) return
+        // Tapping lands on the conversation that asked for attention, not the app's front page.
         val open = PendingIntent.getActivity(
             context,
-            0,
+            alert.sessionKey.hashCode(),
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_BACKEND_ID, alert.backendId)
+                putExtra(MainActivity.EXTRA_SLOT_KEY, alert.sessionKey)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification: Notification = Notification.Builder(context, CHANNEL)
+        val builder = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_live)
-            .setContentTitle(notificationTitle(alert.title))
+            .setContentTitle(notificationTitle(if (prefs.hideTitle) "PiDash 会话提醒" else alert.title))
             .setContentText(alert.text)
             .setContentIntent(open)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
+            .setGroup(GROUP)
+            // One notification per session: a later "needs input" replaces the earlier
+            // "completed" instead of stacking two rows for the same conversation.
+            .setSortKey(alert.sessionKey)
+        approvalActions(alert).forEach { action ->
+            builder.addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(context, R.drawable.ic_stat_live),
+                    action.label,
+                    answerIntent(alert, action.value),
+                ).build(),
+            )
+        }
+        // Approvals are actionable, so keep them off the lock screen: the public version
+        // carries no session name, no request and no buttons.
+        val notification = builder
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                Notification.Builder(context, CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_live)
+                    .setContentTitle("PiDash 会话提醒")
+                    .setContentText("解锁后查看")
+                    .build(),
+            )
             .build()
-        manager.notify("${alert.sessionKey}:${alert.kind}".hashCode().let { if (it == Int.MIN_VALUE) 0 else it }, notification)
+        manager.notify(idFor(alert.sessionKey), notification)
     }
 
+    /** A shade button only ever answers the request the alert was built from. */
+    private fun answerIntent(alert: LiveAlert, value: String): PendingIntent =
+        PendingIntent.getBroadcast(
+            context,
+            (alert.sessionKey + alert.request?.id + value).hashCode(),
+            Intent(context, LiveAnswerReceiver::class.java).apply {
+                action = LiveAnswerReceiver.ACTION_ANSWER
+                putExtra(LiveAnswerReceiver.EXTRA_BACKEND, alert.backendId)
+                putExtra(LiveAnswerReceiver.EXTRA_SESSION, alert.sessionKey)
+                putExtra(LiveAnswerReceiver.EXTRA_REQUEST, alert.request?.id)
+                putExtra(LiveAnswerReceiver.EXTRA_ALLOW, value == "true")
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    /** Opening a conversation clears its pending alert — the user has seen it. */
+    fun cancel(sessionKey: String) = manager.cancel(idFor(sessionKey))
+
     private companion object {
+        fun idFor(sessionKey: String): Int =
+            sessionKey.hashCode().let { if (it == Int.MIN_VALUE) 0 else it }
+
         const val CHANNEL = "live_alerts"
+        const val GROUP = "live_alerts"
     }
 }

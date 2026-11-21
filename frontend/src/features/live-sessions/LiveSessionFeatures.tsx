@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import type { LiveSessionStatus } from '@shared/live-sessions'
+import type { LiveSessionStatus, LiveSessionSummary } from '@shared/live-sessions'
+import ContextUsagePanel from './ContextUsagePanel'
 import type { SessionGoalSummary } from './sessionGoal'
 import { goalProgressOf } from './sessionGoal'
 import GoalAnchorDialog from './goal/GoalAnchorDialog'
@@ -9,6 +10,7 @@ import LineIcon, { type LineIconName } from '../../components/LineIcon'
 import { SupervisorNotificationsSidebarButton } from '../supervisor/SupervisorAgentProvider'
 import { isCollapsedByDefault, projectStatus, projectSubagentSnapshot, stableTaskId, textValue } from './subagentProjection'
 import type { SubagentSessionItem } from './subagentSessions'
+import { PROOF_JOBS_FEATURE, PROOF_JOB_STATE_LABEL, projectProofJobs, proofJobTiming, type ProofJobState } from './proofJobs'
 
 type RecordValue = Record<string, unknown>
 
@@ -33,12 +35,23 @@ const BTW_STATUS_LABEL: Record<string, string> = {
 /** Side-chat transcript roles, in the same words the terminal panel uses. */
 const BTW_ROLE_LABEL: Record<string, string> = { user: '你', assistant: 'BTW', notice: '提示' }
 
-const FEATURE_LABEL: Record<'btw' | 'schedule' | 'subagent' | 'commands' | 'prompts', string> = {
+const FEATURE_LABEL: Record<FeatureKind, string> = {
   btw: 'BTW',
   commands: '命令',
   schedule: '调度',
   subagent: '代理',
   prompts: '快捷',
+  proofJobs: '证明任务',
+}
+
+/** Read-only state colours for PiMatrix proof jobs. */
+const PROOF_JOB_STATE_CLASS: Record<ProofJobState, string> = {
+  queued: 'text-warn',
+  running: 'text-accent',
+  finished: 'text-ok',
+  failed: 'text-danger',
+  cancelled: 'text-muted',
+  unknown: 'text-muted',
 }
 
 /** One-tap quick prompts: long, frequently typed instructions sent to the session. */
@@ -51,9 +64,9 @@ const QUICK_PROMPTS: { id: string; label: string; text: string; icon: LineIconNa
   { id: 'report', label: '日报/周报素材', text: '汇总我最近在这个项目做了什么：完成了什么、卡在哪、下一步计划，用能直接贴进汇报的格式。', icon: 'edit', tone: 'text-ok' },
 ]
 
-type FeatureKind = 'btw' | 'schedule' | 'subagent' | 'commands' | 'prompts'
-const FEATURE_ICON: Record<FeatureKind, LineIconName> = { prompts: 'bolt', btw: 'bubble', schedule: 'clock', subagent: 'flow', commands: 'terminal' }
-const ACTION_ICON = { interrupt: 'stop', goal: 'target', compact: 'compress', reload: 'refresh', clear: 'trash' } as const satisfies Record<string, LineIconName>
+type FeatureKind = 'btw' | 'schedule' | 'subagent' | 'commands' | 'prompts' | 'proofJobs'
+const FEATURE_ICON: Record<FeatureKind, LineIconName> = { prompts: 'bolt', btw: 'bubble', schedule: 'clock', subagent: 'flow', commands: 'terminal', proofJobs: 'checkCircle' }
+const ACTION_ICON = { interrupt: 'stop', goal: 'target', compact: 'compress', reload: 'refresh', clear: 'trash', dashboardRestart: 'repeat' } as const satisfies Record<string, LineIconName>
 
 function Feature({ title, icon, count, children }: { title: string; icon: FeatureKind; count?: number; children: React.ReactNode }) {
   return <details className="group relative w-full shrink-0 [&>summary::-webkit-details-marker]:hidden">
@@ -117,11 +130,12 @@ const SUBAGENT_FILTERS: { id: SubagentFilter; label: string; match: (item: Subag
   { id: 'done', label: '已完成', match: isDone },
 ]
 
-export default function LiveSessionFeatures({ features, busy, cwd, status, compacting = false, onFileOpen, onOpenBtw, onCloseBtw, onBtwSubmit, onBtwAbort, onBtwRefreshParent, onOpenWorkflow, subagentItems, onOpenSubagent, onStopSubagent, stoppingSubagentIds = [], confirmStopSubagentId, goal, goalLoaded = true, onGoalSync, goalBusy = false, onCompact, onClear, onReload, onAbort, onSendPrompt }: {
+export default function LiveSessionFeatures({ features, busy, cwd, status, contextUsage, compacting = false, onFileOpen, onOpenBtw, onCloseBtw, onBtwSubmit, onBtwAbort, onBtwRefreshParent, onOpenWorkflow, subagentItems, onOpenSubagent, onStopSubagent, stoppingSubagentIds = [], confirmStopSubagentId, goal, goalLoaded = true, onGoalSync, onGoalPause, onGoalResume, onGoalClear, goalBusy = false, onCompact, onClear, onReload, onAbort, onSendPrompt, onRestartDashboard }: {
   features: Record<string, unknown>
   busy?: boolean
   cwd?: string
   status: LiveSessionStatus
+  contextUsage?: LiveSessionSummary['contextUsage']
   onFileOpen: (path: string) => void
   onOpenBtw: () => void
   onCloseBtw: () => void
@@ -144,6 +158,11 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, compa
   goalLoaded?: boolean
   /** Ask the agent to refresh the checklist (live sessions only). */
   onGoalSync?: () => void
+  /** Pause or resume automatic continuation; the command waits for idle. */
+  onGoalPause?: () => void
+  onGoalResume?: () => void
+  /** Remove the current goal after the dialog's confirmation. */
+  onGoalClear?: () => void
   goalBusy?: boolean
   /** True while a requested compaction has not landed on disk yet. */
   compacting?: boolean
@@ -153,11 +172,14 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, compa
   onAbort: () => void
   /** Send one of the quick prompts to the session as a normal user message. */
   onSendPrompt: (text: string) => void
+  /** Restart the whole Dashboard through its systemd supervisor. */
+  onRestartDashboard?: () => Promise<void>
 }) {
   const btw = record(features.btw)
   const schedule = record(features.schedule)
   const background = record(features['background-commands'])
   const subagent = record(features['subagent-workflow'])
+  const proofJobs = projectProofJobs(features[PROOF_JOBS_FEATURE])
   const projectedSubagents = projectSubagentSnapshot({ conversations: subagent?.conversations, workflows: subagent?.workflows }, 'live-session')
   const conversations = projectedSubagents.topLevelConversations
   const workflows = projectedSubagents.workflows
@@ -222,6 +244,9 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, compa
   }, [conversation.length, btwActivity])
   const [filesOpen, setFilesOpen] = useState(false)
   const [goalOpen, setGoalOpen] = useState(false)
+  const [dashboardRestartOpen, setDashboardRestartOpen] = useState(false)
+  const [dashboardRestartBusy, setDashboardRestartBusy] = useState(false)
+  const [dashboardRestartError, setDashboardRestartError] = useState('')
   const goalProgress = goalProgressOf(goal)
   /* The goal keeps working in the background (the extension re-queues it on an
      interval), so its rail button carries the state: an active goal pulses,
@@ -243,6 +268,19 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, compa
       : goalProgress?.status === 'complete'
         ? { tone: 'ok' as const, pulse: false, hint: '目标已完成' }
         : undefined
+  const requestDashboardRestart = async () => {
+    if (!onRestartDashboard || dashboardRestartBusy) return
+    setDashboardRestartBusy(true)
+    setDashboardRestartError('')
+    try {
+      await onRestartDashboard()
+      setDashboardRestartOpen(false)
+    } catch (error) {
+      setDashboardRestartError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setDashboardRestartBusy(false)
+    }
+  }
   const goalBadge = goalProgress && goalProgress.total > 0
     ? {
       text: `${goalProgress.done}/${goalProgress.total}`,
@@ -284,6 +322,7 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, compa
     </>}
 
     <Feature title="快捷短语" icon="prompts">
+      <ContextUsagePanel usage={contextUsage} stale={status === 'reconnecting'} />
       <div className="space-y-2">
         {QUICK_PROMPTS.map(p => (
           <button
@@ -391,6 +430,23 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, compa
       </div>}
     </Feature>
 
+    {proofJobs && <Feature title="Proof jobs" icon="proofJobs" count={proofJobs.active}>
+      {proofJobs.jobs.length === 0 ? <div className="text-xs text-muted">当前 session 没有证明任务。</div> : <div className="space-y-2">
+        {proofJobs.jobs.map(job => {
+          const timing = proofJobTiming(job, Date.now())
+          return <div key={job.id} data-proof-job-state={job.state} className={`rounded border p-2 ${job.state === 'failed' ? 'border-danger bg-danger-subtle' : 'border-border bg-card'}`}>
+            <div className="flex items-center gap-2 text-xs">
+              <span className={`shrink-0 ${PROOF_JOB_STATE_CLASS[job.state]}`}>{PROOF_JOB_STATE_LABEL[job.state]}</span>
+              <strong className="min-w-0 flex-1 truncate" title={job.label}>{job.label}</strong>
+              {job.collected === true && <span className="shrink-0 text-2xs text-muted">已取回</span>}
+            </div>
+            <div className="mt-1 truncate font-mono text-2xs text-muted">{job.id}{timing ? ` · ${timing}` : ''}</div>
+          </div>
+        })}
+      </div>}
+      <div className="mt-2 text-2xs text-muted">只读：结果在会话内用 proof_jobs 取回。</div>
+    </Feature>}
+
     <Feature title="Subagent / Workflow" icon="subagent" count={subagentItems?.length || conversations.length + workflows.length}>
       {subagentItems?.length
         ? <div className="space-y-2">
@@ -470,14 +526,46 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, compa
           The action is recoverable — the old conversation stays in its file. */}
       {status === 'running' && <SessionAction label="中止" icon="interrupt" danger disabled={busy} onClick={onAbort} title="中止当前回合：Pi 会停下来，已完成的步骤保留（不是可恢复的暂停）" />}
       <SessionAction label="清空" icon="clear" danger disabled={busy} onClick={onClear} title={status !== 'idle' ? '点击即开始新的空会话（会等这一轮结束后自动切换；旧对话保留在文件中）' : '点击即开始新的空会话（旧对话保留在文件中）'} />
+      {onRestartDashboard && <>
+        <div className="my-1.5 h-px w-5 bg-border" />
+        <SessionAction
+          label="重启 Dashboard"
+          icon="dashboardRestart"
+          danger
+          disabled={busy || dashboardRestartBusy}
+          onClick={() => { setDashboardRestartError(''); setDashboardRestartOpen(true) }}
+          title="重启整个 Dashboard；网页和手机会短暂断开，由 systemd 自动拉起"
+        />
+      </>}
+
+    {dashboardRestartOpen && <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="dashboard-restart-title"
+      onClick={() => { if (!dashboardRestartBusy) setDashboardRestartOpen(false) }}
+    >
+      <div className="w-full max-w-sm rounded-xl border border-border bg-card p-5 shadow-2xl" onClick={event => event.stopPropagation()}>
+        <h2 id="dashboard-restart-title" className="text-sm font-semibold text-text-strong">重启 Dashboard？</h2>
+        <p className="mt-2 text-body-s leading-relaxed text-muted">网页、手机和当前会话连接会暂时断开。只有由 systemd 托管且设置了 <code className="font-mono text-2xs">Restart=always</code> 时，服务才会自动回来；正在进行的操作可能被中断。</p>
+        {dashboardRestartError && <p className="mt-2 rounded-md bg-danger-subtle px-2.5 py-2 text-body-s text-danger" role="alert">重启失败：{dashboardRestartError}</p>}
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" disabled={dashboardRestartBusy} className="rounded-md border border-border px-3 py-1.5 text-body-s text-muted hover:bg-bg-hover disabled:opacity-50" onClick={() => setDashboardRestartOpen(false)}>取消</button>
+          <button type="button" disabled={dashboardRestartBusy} className="rounded-md bg-danger px-3 py-1.5 text-body-s font-medium text-danger-fg hover:opacity-90 disabled:opacity-50" onClick={() => void requestDashboardRestart()}>{dashboardRestartBusy ? '正在重启…' : '确认重启'}</button>
+        </div>
+      </div>
+    </div>}
 
     {goalOpen && <GoalAnchorDialog
       goal={goal ?? null}
       loaded={goalLoaded}
       mode="live"
-      busy={goalBusy}
+      busy={goalBusy || status === 'reconnecting'}
       onClose={() => setGoalOpen(false)}
       {...(onGoalSync ? { onSync: onGoalSync } : {})}
+      {...(goal?.status === 'active' && onGoalPause ? { onPause: onGoalPause } : {})}
+      {...(goal?.status === 'paused' && onGoalResume ? { onResumeGoal: onGoalResume } : {})}
+      {...(goal && onGoalClear ? { onClearGoal: onGoalClear } : {})}
     />}
   </aside>
 }

@@ -31,11 +31,22 @@ class LiveActivitiesTest {
         assertEquals("有失败，需检查", activity.state)
         assertTrue(activity.items.any { it.isError })
     }
-    @Test fun commentaryAndThinkingDoNotMasqueradeAsFinalReplies() {
+    @Test fun aFinalAnswerThatAlsoContainsThinkingStillSettlesTheTurn() {
+        // Real Pi finals are frequently [thinking, text]; that is a reply, not an interim step.
+        val thinkingFinal = """{"type":"message","id":"a","message":{"role":"assistant","stopReason":"stop","content":[{"type":"thinking","thinking":"thought"},{"type":"text","text":"the answer"}]}}"""
+        val activity = projectLiveActivities(detail(user, thinkingFinal)).single()
+        assertEquals("已回复", activity.state)
+        assertEquals(listOf("the answer"), activityReplies(activity).map { it.text })
+    }
+
+    @Test fun commentaryAndTextThatIssuesToolsDoNotMasqueradeAsFinalReplies() {
         val commentary = """{"type":"message","id":"a","message":{"role":"assistant","channel":"commentary","content":"checking"}}"""
-        val thinking = """{"type":"message","id":"a","message":{"role":"assistant","content":[{"type":"thinking","thinking":"thought"},{"type":"text","text":"checking"}]}}"""
+        val progress = """{"type":"message","id":"b","message":{"role":"assistant","content":[{"type":"thinking","thinking":"thought"},{"type":"text","text":"checking"},{"type":"toolCall","id":"t","name":"read","arguments":{}}]}}"""
         assertEquals("待确认", projectLiveActivities(detail(user, commentary)).single().state)
-        assertEquals("待确认", projectLiveActivities(detail(user, thinking)).single().state)
+        // Progress text that issues a tool is not the final wording of the turn.
+        val progressActivity = projectLiveActivities(detail(user, progress)).single()
+        assertNotEquals("已回复", progressActivity.state)
+        assertTrue(progressActivity.items.none { it.role == "assistant" && it.text == "checking" && !it.intermediate })
     }
     @Test fun aPartialReplyAndInterruptedToolAreUnconfirmed() {
         val update = """{"type":"message_update","data":{"message":{"role":"assistant","content":"partial"}}}"""
@@ -48,6 +59,25 @@ class LiveActivitiesTest {
         val activities = projectLiveActivities(detail(user, answer, secondUser))
         assertEquals(listOf("u", "u2"), activities.map { it.id })
         assertTrue(activities.last().items.single().forkable)
+    }
+    @Test fun quoteAndCommentFollowUpsAttachToQuotedActivityInsteadOfSplittingTurns() {
+        val firstReply = """{"type":"message","id":"a1","message":{"role":"assistant","content":"第一轮结论：需要检查配置文件路径"}}"""
+        val secondUser = """{"type":"message","id":"u2","message":{"role":"user","content":"第二个独立请求"}}"""
+        val secondReply = """{"type":"message","id":"a2","message":{"role":"assistant","content":"第二轮结论：测试已通过"}}"""
+        val quoteFollowUp = """{"type":"message","id":"u3","message":{"role":"user","content":"引用（来自你的回复）：\n> 第一轮结论：需要检查配置文件路径\n\n请把路径打印出来"}}"""
+        val followUpReply = """{"type":"message","id":"a3","message":{"role":"assistant","content":"路径是 /allowed/config.json"}}"""
+        val activities = projectLiveActivities(detail(user, firstReply, secondUser, secondReply, quoteFollowUp, followUpReply))
+        assertEquals(listOf("u", "u2"), activities.map { it.id })
+        assertEquals(listOf("u", "a1", "u3", "a3"), activities.first().items.map { it.id })
+        assertEquals("已回复", activities.first().state)
+        assertEquals(listOf("a1", "u3", "a3"), activityOverview(activities.first()).map { it?.id })
+    }
+    @Test fun unsettledFollowUpReopensActivityUntilAnswered() {
+        val firstReply = """{"type":"message","id":"a1","message":{"role":"assistant","content":"第一轮结论：需要检查配置文件路径"}}"""
+        val commentFollowUp = """{"type":"message","id":"u2","message":{"role":"user","content":"Please review and address these comments about the quoted parts of our conversation:\n\n[1] 你的回复\nQuoted: \"第一轮结论：需要检查配置文件路径\"\nComment: 再核对一次权限"}}"""
+        val activity = projectLiveActivities(detail(user, firstReply, commentFollowUp, tool)).single()
+        assertEquals(listOf("u", "a1", "u2", "tool-call-t"), activity.items.map { it.id })
+        assertEquals("待确认", activity.state)
     }
     @Test fun aTruncatedWindowDoesNotInventAUserRequest() {
         val activity = projectLiveActivities(detail(tool)).single()
@@ -103,6 +133,17 @@ class ActivityViewProjectionTest {
         assertEquals(listOf("正在处理"), replies.map { it.text })
     }
 
+    @Test fun activityOverviewPreservesRecordOrderAndMakesTruncationExplicit() {
+        val records = activity(
+            item("u", "user", "问题"), item("c", "assistant", "先检查", intermediate = true),
+            item("t1", "tool", "输出", toolName = "read"), item("a", "assistant", "接着检查", intermediate = true),
+            item("t2", "tool", "输出", toolName = "bash"), item("t3", "tool", "输出", toolName = "grep"),
+            item("f", "assistant", "最终答复"),
+        )
+        assertEquals(listOf("c", "t1", "a", "t2", null, "f"), activityOverview(records).map { it?.id })
+        assertEquals(listOf("c", "t1", "a", "t2", "t3", "f"), activityOverview(records, 6).map { it?.id })
+    }
+
     @Test fun toolsAreCountedForTheOneLineSummary() {
         val tools = activityTools(
             activity(
@@ -148,6 +189,35 @@ class ActivityStatusTest {
     @Test fun thinkingComesBeforeAnyText() {
         assertEquals("思考中", status("工作中", item("u", "user", "问题")).label)
         assertEquals("回复中", status("工作中", item("a", "assistant", "正在回答")).label)
+    }
+
+    @Test fun currentOperationFollowsALaterRunningToolPastAnEarlierFailure() {
+        val activity = com.sam.pidash.domain.model.LiveActivity(
+            "a", "p", "工作中",
+            listOf(
+                item("t1", "tool", status = "done", toolName = "bash", error = true),
+                item("t2", "tool", status = "running", toolName = "grep"),
+            ),
+        )
+        val operation = com.sam.pidash.domain.model.runningOperationStatus(activity)
+        assertNotNull(operation)
+        assertEquals(com.sam.pidash.domain.model.ActivityPhase.SEARCH, operation?.phase)
+        assertEquals("正在搜索：src", com.sam.pidash.domain.model.operationLabel(operation!!, "src"))
+        assertEquals("正在思考…", com.sam.pidash.domain.model.operationLabel(status("工作中", item("u", "user", "问题"))))
+        assertEquals("正在回复…", com.sam.pidash.domain.model.operationLabel(
+            com.sam.pidash.domain.model.ActivityStatus(
+                com.sam.pidash.domain.model.ActivityPhase.REPLYING, "回复中",
+            ),
+        ))
+        assertEquals("正在执行命令：npm test", com.sam.pidash.domain.model.operationLabel(
+            com.sam.pidash.domain.model.ActivityStatus(
+                com.sam.pidash.domain.model.ActivityPhase.COMMAND, "执行命令", "bash",
+            ),
+            "npm test",
+        ))
+        assertNull(com.sam.pidash.domain.model.runningOperationStatus(
+            com.sam.pidash.domain.model.LiveActivity("a", "p", "已回复", listOf(item("a", "assistant", "答案"))),
+        ))
     }
 
     @Test fun finishedAndFailedAreDistinct() {

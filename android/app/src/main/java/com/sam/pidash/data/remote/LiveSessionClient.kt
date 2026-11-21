@@ -131,6 +131,13 @@ class LiveSessionClient(
         return pidashJson.decodeFromJsonElement(ListSerializer(LiveSummary.serializer()),
             obj["sessions"] ?: throw IOException("缺少 Live 会话列表"))
     }
+    /** Cheap host CPU/memory sample for the machine list; read-only and unauthenticated like /api/system. */
+    suspend fun machineLoad(): MachineLoad = pidashJson.decodeFromJsonElement(
+        MachineLoad.serializer(), get("/api/system/load"))
+
+    /** Whether this server has a DashScope key for voice input; the key itself never leaves it. */
+    suspend fun asrConfig(): AsrConfig = pidashJson.decodeFromJsonElement(
+        AsrConfig.serializer(), get("/api/asr/config"))
     suspend fun detail(id: String): LiveDetail = pidashJson.decodeFromJsonElement(LiveDetail.serializer(), get(path(id)))
     suspend fun meta(): Map<String, LiveMeta> = pidashJson.decodeFromJsonElement(
         MapSerializer(String.serializer(), LiveMeta.serializer()), get("/api/live-session-meta")["meta"] ?: buildJsonObject {})
@@ -156,10 +163,23 @@ class LiveSessionClient(
         pidashJson.decodeFromJsonElement(LiveSessionTree.serializer(), get("/api/session-tree?file=$query"))
     }
 
+    /** Requests a graceful Dashboard restart; systemd brings the updated process back. */
+    suspend fun restartDashboard() = withContext(Dispatchers.IO) {
+        post("/api/dashboard/restart")
+        Unit
+    }
+
     suspend fun organization(): LiveOrganization {
         val groups = decodeGroups(get("/api/live-session-groups"))
         val order = pidashJson.decodeFromJsonElement(LiveOrder.serializer(), get("/api/live-session-order"))
         return LiveOrganization(groups, order, loaded = true)
+    }
+    suspend fun saveOrder(order: List<String>): LiveOrder = withContext(Dispatchers.IO) {
+        val response = execute(request("/api/live-session-order", "PUT", buildJsonObject {
+            put("order", JsonArray(order.map(::JsonPrimitive)))
+        })).jsonObject
+        if (response["order"] !is JsonArray) throw IOException("服务器未提供排序结果")
+        pidashJson.decodeFromJsonElement(LiveOrder.serializer(), response)
     }
     suspend fun createGroup(name: String): List<LiveGroup> = decodeGroups(
         post("/api/live-session-groups", buildJsonObject { put("name", name) }))
@@ -185,23 +205,43 @@ class LiveSessionClient(
         })
         return obj["result"]?.jsonObject?.get("processInstanceId")?.jsonPrimitive?.contentOrNull
     }
-    suspend fun command(id: String, value: JsonObject): JsonElement =
-        post(path(id) + "/commands", buildJsonObject { put("command", value) })["result"] ?: JsonNull
+    suspend fun command(id: String, value: JsonObject): JsonElement {
+        val sudo = value["type"]?.jsonPrimitive?.contentOrNull == "answer_sudo"
+        if (sudo && (value["cancelled"]?.jsonPrimitive?.booleanOrNull != true || value.containsKey("password"))) {
+            require(base.isHttps) { "管理员密码仅能通过 HTTPS 连接提交，请先配置 HTTPS 后端" }
+        }
+        return try {
+            post(path(id) + "/commands", buildJsonObject { put("command", value) })["result"] ?: JsonNull
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (sudo && e is LiveApiException) throw LiveApiException(e.status, "sudo_answer_failed", "授权提交失败，请检查请求状态；不要自动重复执行")
+            if (sudo) throw IOException("授权提交失败，请检查请求状态；不要自动重复执行")
+            throw e
+        }
+    }
     suspend fun claim(id: String): LiveLease = pidashJson.decodeFromJsonElement(LiveLease.serializer(),
         post(path(id) + "/claim", buildJsonObject { put("requestedLeaseMs", 30_000) })["result"] ?: JsonNull)
     suspend fun renew(id: String, lease: String): LiveLease = pidashJson.decodeFromJsonElement(LiveLease.serializer(),
         post(path(id) + "/renew", buildJsonObject { put("leaseId", lease) })["result"] ?: JsonNull)
     suspend fun release(id: String, lease: String) { post(path(id) + "/release", buildJsonObject { put("leaseId", lease) }) }
-    suspend fun patchMeta(id: String, tags: List<String>?, pinned: Boolean?) = withContext(Dispatchers.IO) {
+    suspend fun patchMeta(id: String, tags: List<String>?, pinned: Boolean?, emoji: String?, color: String? = null) = withContext(Dispatchers.IO) {
         execute(request(path(id) + "/meta", "PATCH", buildJsonObject {
             tags?.let { put("tags", JsonArray(it.map(::JsonPrimitive))) }
             pinned?.let { put("pinned", it) }
+            emoji?.let { put("emoji", it) }
+            color?.let { put("color", it) }
         }))
         Unit
     }
 
-    fun openSocket(listener: WebSocketListener): WebSocket {
-        val regular = request("/api/live-sessions/ws")
+    fun openSocket(listener: WebSocketListener): WebSocket = openSocketAt("/api/live-sessions/ws", listener)
+
+    /** The server bridges this stream to DashScope; the app sends only PCM audio frames. */
+    fun openAsrSocket(listener: WebSocketListener): WebSocket = openSocketAt("/api/asr/realtime", listener)
+
+    /** Same auth (Bearer + Live cookie) on any dashboard WebSocket path. */
+    fun openSocketAt(path: String, listener: WebSocketListener): WebSocket {
+        val regular = request(path)
         val ws = regular.url.newBuilder().scheme(if (base.isHttps) "https" else "http").build()
         return http.newWebSocket(regular.newBuilder().url(ws).build(), listener)
     }

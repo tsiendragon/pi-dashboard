@@ -14,8 +14,8 @@ import androidx.compose.ui.unit.sp
  * What makes it read as "iOS" rather than "generic Material":
  * 1. System colours: `#007AFF` accent, grouped background `#F2F2F7` / `#1C1C1E`,
  *    labels at 100 / 60 / 30% instead of dozens of greys.
- * 2. Type scale close to SF: 17 body, 17 semibold headline, 20 title, 28 large title,
- *    13 footnote, 11 caption. Content is bigger than Android defaults; chrome smaller.
+ * 2. A compact, consistent type scale: 15 sp reading text, 13 sp controls and
+ *    secondary information; sizes still follow the system font scale.
  * 3. Hairlines: a 0.5 dp separator, inset 16 dp — Apple never draws a heavy rule.
  * 4. Continuity: one radius family (10 grouped cards, 18 bubbles, 14 sheets) and one
  *    accent used only where the user acts.
@@ -36,7 +36,7 @@ object PiPalette {
     // Dark — iOS system colours
     val DarkBackground = Color(0xFF000000)
     val DarkGrouped = Color(0xFF1C1C1E)
-    val DarkSurface = Color(0xFF1C1C1E)
+    val DarkSurface = Color(0xFF2C2C2E)
     val DarkSeparator = Color(0xFF38383A)
     val DarkLabel = Color(0xFFFFFFFF)
     val DarkSecondaryLabel = Color(0x99EBEBF5)
@@ -44,6 +44,23 @@ object PiPalette {
     val DarkAccent = Color(0xFF0A84FF)
     val DarkSuccess = Color(0xFF30D158)
     val DarkError = Color(0xFFFF453A)
+}
+
+/**
+ * The only opacities the UI may apply to a theme colour.
+ *
+ * Before this existed the code had twenty different alphas — 0.06, 0.09, 0.10, 0.14, 0.16,
+ * 0.18 … — which nobody can name and the eye reads as inconsistent. Five steps are enough:
+ * a wash, a stronger wash, a filled block, a border and a hairline. Text never multiplies
+ * the label colour; `onSurfaceVariant` already carries its opacity.
+ */
+object Tints {
+    const val Tint = 0.10f
+    const val TintSoft = 0.16f
+    const val Block = 0.45f
+    const val Border = 0.35f
+    const val Hairline = 0.20f
+    const val Separator = 0.60f
 }
 
 /** 4 dp grid; margins and section gaps follow iOS rhythm (16 / 24 / 32). */
@@ -61,8 +78,8 @@ object Spacing {
 val Hairline = 0.5.dp
 
 object Radii {
-    /** Inset-grouped card / code block. */
-    val card = RoundedCornerShape(10.dp)
+    /** Same 14 dp card silhouette as the main Live activity feed. */
+    val card = RoundedCornerShape(14.dp)
     /** Sheet and dialog. */
     val sheet = RoundedCornerShape(14.dp)
     /** Message bubble; the sender's tail corner is tightened at the call site. */
@@ -72,20 +89,22 @@ object Radii {
 
 val ProseMaxWidth = 680.dp
 
-/**
- * SF-like scale. `body` is 17 sp (iOS body), which is larger than Material's 14 —
- * this is the single biggest reason the app will feel like a phone app from Apple.
- */
+/** Shared type scale for readable content and compact application chrome. */
 object PiType {
-    val largeTitle = TextStyle(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
-    val title = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp)
-    val headline = TextStyle(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp)
-    val body = TextStyle(fontSize = 17.sp, lineHeight = 25.sp, letterSpacing = (-0.1).sp)
-    val callout = TextStyle(fontSize = 16.sp, lineHeight = 23.sp, letterSpacing = (-0.1).sp)
-    val subhead = TextStyle(fontSize = 15.sp, lineHeight = 21.sp)
-    val footnote = TextStyle(fontSize = 13.sp, lineHeight = 18.sp)
-    val caption = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)
-    val action = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)
+    private val prose = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Normal, letterSpacing = 0.sp)
+    val largeTitle = prose.copy(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
+    val title = prose.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp)
+    val headline = prose.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp)
+    val body = prose.copy(fontSize = 15.sp, lineHeight = 22.sp)
+    val userMessage = prose.copy(fontSize = 14.sp, lineHeight = 20.sp)
+    val callout = body
+    val subhead = body
+    val footnote = prose.copy(fontSize = 13.sp, lineHeight = 18.sp, fontFeatureSettings = "tnum")
+    val caption = prose.copy(fontSize = 12.sp, lineHeight = 16.sp, fontFeatureSettings = "tnum")
+    val action = prose.copy(fontSize = 12.sp, lineHeight = 16.sp)
+    // Page/dialog chrome follows the main Live session header, not Material's 24 sp default.
+    val pageTitle = callout.copy(fontWeight = FontWeight.SemiBold)
+    val rowTitle = callout.copy(fontWeight = FontWeight.Medium)
     val mono = TextStyle(fontSize = 13.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace)
     val monoMicro = TextStyle(fontSize = 12.sp, lineHeight = 17.sp, fontFamily = FontFamily.Monospace)
 

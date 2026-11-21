@@ -28,6 +28,7 @@ data class LiveSummary(
     val contextUsage: LiveContextUsage? = null,
 ) {
     val title: String get() = sessionName?.takeIf { it.isNotBlank() } ?: "Pi $pid"
+    val canShutdown: Boolean get() = mode == "tui" && status != "reconnecting" && "session_shutdown" in capabilities
 }
 
 @Serializable
@@ -45,6 +46,10 @@ data class LiveUiRequest(
     val options: List<String> = emptyList(),
     val placeholder: String? = null,
     val prefill: String? = null,
+    val command: String? = null,
+    val cwd: String? = null,
+    val host: String? = null,
+    val expiresAt: Long? = null,
 )
 @Serializable
 data class LiveDetail(
@@ -53,8 +58,34 @@ data class LiveDetail(
     val pendingUi: List<LiveUiRequest> = emptyList(),
     val goal: JsonElement? = null,
 )
+/** One decision recorded by the dashboard: who settled what, and when. */
 @Serializable
-data class LiveMeta(val tags: List<String> = emptyList(), val pinned: Boolean = false, val tmux: String? = null)
+data class LiveAuditEntry(
+    val at: Long = 0,
+    val processInstanceId: String = "",
+    val sessionId: String? = null,
+    val action: String = "",
+    val method: String? = null,
+    val title: String? = null,
+    val client: String? = null,
+    val detail: String? = null,
+)
+
+/** A prompt the bridge is still holding before dispatch (see `get_queue`). */
+@Serializable
+data class LiveQueueItem(
+    val id: String,
+    val text: String = "",
+    val channel: String = "",
+    val deliverAs: String? = null,
+    val imageCount: Int = 0,
+)
+
+@Serializable
+data class LiveQueue(val items: List<LiveQueueItem> = emptyList(), val active: LiveQueueItem? = null)
+
+@Serializable
+data class LiveMeta(val tags: List<String> = emptyList(), val pinned: Boolean = false, val tmux: String? = null, val emoji: String = "", val color: String = "")
 @Serializable
 data class LiveRepoCandidate(val name: String, val path: String, val git: Boolean = false)
 @Serializable

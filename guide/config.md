@@ -50,10 +50,13 @@
 | `auth.json` | pi（provider 凭证） | 是（或用环境变量） | ❌（`/login` 或 `dashboard.env`） |
 | `models.json` / `models-store.json` | pi（模型清单、自建模型） | 是（自动维护） | ❌ |
 | `AGENTS.md` / `DefaultSystemPrompt.md` | pi（系统提示） | 否 | ❌ |
+| `APPEND_SYSTEM.md` | pi（追加系统提示，不替换默认提示） | 否 | ❌ |
 | `keybindings.json` / `trust.json` | pi | 否 | ❌ |
 | `sessions/`、`skills/`、`bin/`、`local/` | pi | 混合 | ❌ |
 | `extensions.config.json` | 同步器（声明装载清单） | 是（standalone 安装用它） | ⚠️ 间接（`/api/pi/packages/*` 落到 settings.json） |
 | `dashboard.env` | dashboard + 它派生的所有 pi | 部分 | ❌（但**唯一**环境入口） |
+
+想让模型在工具执行前先发一两句可见的开工说明，可在本机 `<agent dir>/APPEND_SYSTEM.md` 追加提示。现有 Pi 会话空闲后执行 `/reload`，新会话会在启动时读取；不用重启 Dashboard。提示词仅引导模型，不强制工具执行顺序。
 
 ### ② 扩展（每个扩展一份 JSON，在 `<agent dir>/`）
 
@@ -135,6 +138,9 @@ dashboard 不是自己跑 agent，而是为每个会话 slot 起一个 `pi --mod
 | `CLAUDE_CONFIG_DIR` | Token Cost 读取 Claude Code 额度时查找 OAuth 登录文件的目录 | `~/.claude` |
 | `PI_DASH_LIVE_SESSION_GROUPS` / `PI_DASH_LIVE_SESSION_META` / `PI_DASH_LIVE_SESSION_ORDER` | live session 分组/元数据/排序文件 | 默认 `<agent dir>/pi/live-session-*.json` |
 | `PI_TASK_JOURNAL_ROOT` | 任务日志仓库根（可选，覆盖 `tasks.journal.roots`） | 默认空：**纯配置驱动**，不探测固定路径 |
+| `PIMATRIX_PYTHON` | pi-matrix Python 内核使用的解释器；dashboard 的 `/api/pimatrix/*` 和 pi 的 `proof_*` 工具都读它 | `<pi-matrix>/verifier/.venv/bin/python` → `python3` |
+| `PIMATRIX_PACKAGE` | pi-matrix 本地 checkout 路径（未设置时从全局 Pi settings、`~/repos/pi_matrix` 探测；不读取项目 settings） | 自动探测 |
+| `PIMATRIX_PROJECT_ROOTS` | 证明项目根列表（`:` 分隔），用于 Proof 看板扫描和 API 项目访问校验 | 空：用 `pimatrix.roots`；未配置专用根时回退到 `repos` / live roots |
 | `PI_DASH_TIMING_REFRESH_MS` | 计时账本刷新间隔 | 内置默认 |
 | `PI_DASH_TOOL_APPROVAL` | 工具审批策略 | 内置默认 |
 | `PI_DASH_LIVE_START_TIMEOUT_MS` | live session 启动超时 | 内置默认 |
@@ -159,7 +165,7 @@ dashboard 不是自己跑 agent，而是为每个会话 slot 起一个 `pi --mod
 | `MEME_OUTPUT_DIR` | 表情包工坊的生成图片与历史索引保存目录；支持 `~/` 前缀，不存在时自动创建 | `~/.pi/dashboard/memes` |
 | `PI_BEDROCK_PROFILE` / `AWS_PROFILE` | Bedrock profile（未设 `AWS_PROFILE` 时回退） | 无 |
 
-> 语音输入使用 `DASHSCOPE_API_KEY` 和上述 DashScope 端点：浏览器通过同源 WebSocket 将 16 kHz 音频流交给 dashboard 后端，再调用 `qwen3-asr-flash-realtime`；录音停止后接收最终文本。它不需要新增环境变量。批量识别接口 `/api/asr/transcribe` 仍保留给非实时调用方。
+> 语音输入使用 `DASHSCOPE_API_KEY` 和上述 DashScope 端点：Web 与 Android 客户端都通过同源 WebSocket 将 16 kHz 音频流交给 dashboard 后端，再调用 `qwen3-asr-flash-realtime`；录音停止后接收最终文本。它不需要新增环境变量。Android 只在服务端 `/api/asr/config` 返回可用时显示麦克风按钮，音频不写入会话或缓存。批量识别接口 `/api/asr/transcribe` 仍保留给非实时调用方。
 
 > Token Cost 的额度卡片可选读取本机 Codex / Claude Code 账户：Codex CLI 需可从 dashboard 进程的 `PATH` 启动；Claude Code 使用 `${CLAUDE_CONFIG_DIR:-~/.claude}/.credentials.json` 中的 OAuth 凭证。凭证只在后端读取，不会返回给浏览器。该查询只显示账户接口实际提供的百分比与重置时间；Claude Code 目前只支持 OAuth 订阅用量，API key、Bedrock/Vertex、仅 keychain 存储等情况可能没有数据。没有对应 CLI 登录时页面会显示未提供，不影响 Token Cost 原有统计。
 >
@@ -329,7 +335,7 @@ curl -s localhost:7777/api/tts/config | jq '{available, reason, endpoint}'
 {
   "liveSessions": {
     "roots": ["/home/you", "/home/you/repos"],
-    "repoRoots": ["/home/you/repos"],
+    "repoRoots": ["/home/you/apps", "/home/you/repos"],
     "disconnectGraceMs": 60000,
     "launch": { "command": "/home/you/pi-stack/pi/bin/pi", "args": [], "unsetEnv": [], "approve": true }
   }
@@ -345,6 +351,8 @@ curl -s localhost:7777/api/tts/config | jq '{available, reason, endpoint}'
 | `unsetEnv` / `launch.unsetEnv` | 启动前真正从 pane 环境删除的变量（`env -u`，不是置空）。**写在 `launch` 里面**，顶部写不会生效 |
 | `launch.approve` | `true` 给 pane 追加 `--approve`（信任工程内的 `.pi` 扩展/skills/settings），`false` 追加 `--no-approve`；不写则保留 pi 自己的行为——会弹「是否信任该目录」的交互提问，而 pane 里没人能回答，启动就会卡住 |
 | `disconnectGraceMs` | 断连宽限时间（默认 15000 毫秒） |
+
+若希望在 Android「新建 Live Pi → 搜索全部目录」或网页启动目录框里搜索 `apps`、`repos` 下的项目，将这两个父目录加入 `repoRoots`（如上例），而不是逐个填写仓库。关键词匹配返回的项目名和完整路径；仅扫描父目录的下一层。`repoRoots` 在服务启动时加载，保存后由用户执行 `./run.sh`（或自己的启动方式）生效，再重新打开创建会话弹窗刷新建议；不需要重新安装 APK，也不要由 agent 重启服务。
 
 `enabled` 是派生值：实际是否启用看 `enabled && roots.length > 0`，所以**开关是 `roots`**；写 `"enabled": false` 可以强制关闭，写 `true` 不会把空 `roots` 变成开启。
 
@@ -579,6 +587,28 @@ System 页的「Vault / 日常笔记」卡片从这里读：只统计各子目�
 启用控制前，后端必须在 `$HOME/.pi-dashboard-private/`（当前用户所有、严格 `0700`、家目录不得被组/其他用户写入）初始化 `machine-input-replay.json`；它与独占运行锁 `.lock` 均为当前用户所有的 `0600` 普通文件。文件仅保存 clientId + UUID 的 SHA-256 摘要，不保存输入文本、原始标识或凭证。每次输入在交给 Pi 之前，先写临时文件并 fsync、原子替换且 fsync 父目录；同一 ID（即使修改内容）永远视为不确定，不自动重试或清理。最多 100000 条，不淘汰；满额、文件损坏、权限/所有者不安全、符号链接或磁盘错误均拒绝新输入（启动时无法初始化则关闭出站连接）。崩溃留下的 `.lock` 需要管理员确认进程已退出并检查文件后手动处理；不要删除 replay 文件或把它暴露给 HTTP/日志。备份/迁移必须保留该文件及其权限，否则旧 ID 可能再次执行。
 
 连接接受已认证 hub 的 `list_sessions` 请求，只返回最多 50 条来自 live-session registry 的 `processInstanceId`、`sessionId`、`status`（idle/running/reconnecting），不传 cwd、pid、文件名、模型、claim 或消息。认证完成后还允许固定结构的远程会话声明、释放和短文本输入；机器侧验证目标及租约，输入超时或重复请求不自动重试，断链时尽可能释放该连接的远程租约。仅可读取选中会话最近最多 8 条已完成用户/助手纯文本的受限预览，不提供完整 transcript、工具输出、路径/图片，也不会代理 HTTP 或执行任意 Pi 命令。WSS 证书验证保持启用；连接失败会持续按最多 30 秒的有界退避重连；关闭 dashboard 会停止重连。配置文件存在时，服务启动前强制要求 `PI_DASH_HOST=127.0.0.1`，否则拒绝启动，避免工作机暴露 Dashboard 入站端口。参见 [dashboard.md](dashboard.md)。
+
+### 4.7 `pimatrix`：证明项目看板扫描范围（可选）
+
+```json
+{
+  "pimatrix": {
+    "roots": ["/home/you/repos"]
+  }
+}
+```
+
+| 字段 | 作用 |
+|---|---|
+| `roots` | Proof 看板（`/plugin/proof`）及 `/api/pimatrix/*` 项目访问范围。每个 root 可以是单个证明项目，或包含证明项目的直接父目录（只下一层，不递归）。不会扫描符号链接子目录；可显式配置其真实目标。 |
+
+`pimatrix.roots` 和 `PIMATRIX_PROJECT_ROOTS` 可合用；没有配置专用根时回退到 `repos` 和 `liveSessions.repoRoots`，`roots: []` 则关闭回退。chat slot 的 cwd 不会自动授权。请只纳入服务信任的项目目录。Proof API 使用现有 Live Pi 浏览器认证；未认证时先在 Live Pi 或终端面板完成一次认证。
+
+看板不追加 ledger 事件，也不运行 certify/audit；状态由 Python 内核计算。CLI 读操作仍可能创建或等待事务锁文件，因此不承诺支持只读挂载。内核繁忙时，如有缓存会标记过期；没有缓存则显示错误。
+
+Dashboard 不读取项目 `.pi/settings.json` 来选择 Python 内核。默认从全局 Pi settings 或 `~/repos/pi_matrix` 找 checkout 和它的 `verifier/.venv`。可以在 `dashboard.env` 用 `PIMATRIX_PACKAGE` 固定受信 checkout，或用 `PIMATRIX_PYTHON` 指定兼容的 Python（>=3.11）；显式 checkout 无效时不会回退。改完环境配置后由你重启 dashboard。
+
+pi-matrix 本身是 pi 包/扩展，不是 dashboard 插件：全局装一次可以用 `pi install /home/you/repos/pi_matrix`，也可以只在证明项目的 `.pi/settings.json` 里引用同一个绝对路径。同一个绝对路径全局和项目都写不会重复注册；引用两个不同 checkout 会重复注册 `proof_*` 工具。看板/内核与扩展也应指向同一个 checkout；`PIMATRIX_PACKAGE` 指向别处时可能出现内核与扩展版本不一致。
 
 ## 5. 为什么配置仍「分散」（统一策略）
 

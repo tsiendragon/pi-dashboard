@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { uiAnswered } from '../../store/liveSessionsSlice'
 import type { LiveSessionSummary, LiveSessionUiRequest } from '@shared/live-sessions'
@@ -16,14 +17,24 @@ import { hasConfirmationMarker } from '../supervisor/pendingConfirmation'
 export default function LiveSessionExtensionUiModal({ processInstanceId }: { processInstanceId?: string } = {}) {
   const pendingUi = useAppSelector(state => state.liveSessions.pendingUi)
   const sessions = useAppSelector(state => state.liveSessions.sessions)
+  const location = useLocation()
+  // The open conversation answers plain confirmations in its own card; this corner stack must
+  // not show the same request twice, but keep every other session's prompt reachable.
+  const openSessionId = useMemo(() => {
+    const match = /^\/live-sessions\/([^/?#]+)/.exec(location.pathname)
+    return match ? decodeURIComponent(match[1]) : undefined
+  }, [location.pathname])
   const scoped = useMemo(() => {
     const buckets = processInstanceId ? [[processInstanceId, pendingUi[processInstanceId]] as const] : Object.entries(pendingUi)
     return buckets.flatMap(([sessionId, bucket]) =>
       // Requests that name their target object are carried by the task page and the sidebar badge.
       // Only the ones with nowhere to live stay in this modal, which is now a small fallback card.
-      Object.values(bucket ?? {}).filter(request => !hasConfirmationMarker(request)).map(request => ({ sessionId, request })),
+      Object.values(bucket ?? {})
+        .filter(request => !hasConfirmationMarker(request))
+        .filter(request => !(request.method === 'confirm' && sessionId === openSessionId))
+        .map(request => ({ sessionId, request })),
     )
-  }, [pendingUi, processInstanceId])
+  }, [pendingUi, processInstanceId, openSessionId])
   if (scoped.length === 0) return null
   return (
     // A corner stack, not a screen-covering modal: these are requests with no page of their own, and
@@ -66,7 +77,9 @@ function UiDialog({ processInstanceId, request, sessionLabel }: { processInstanc
     // emits extension_ui_closed which is idempotent here.
     dispatch(uiAnswered({ processInstanceId, id: request.id }))
     try {
-      await liveSessionApi.command(processInstanceId, { type: 'answer_ui', id: request.id, ...body })
+      await liveSessionApi.command(processInstanceId, request.method === 'sudo'
+        ? { type: 'answer_sudo', id: request.id, cancelled: true }
+        : { type: 'answer_ui', id: request.id, ...body })
     } catch {
       /* already answered / timed out upstream — ignore */
     }
@@ -94,6 +107,13 @@ function UiDialog({ processInstanceId, request, sessionLabel }: { processInstanc
         {request.message && (
           <div className="mb-3 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap text-body-s text-muted">{request.message}</div>
         )}
+
+        {request.method === 'sudo' && <div className="min-h-0 overflow-y-auto text-body-s text-text">
+          <p>此命令需要管理员授权，请在新版 Android App 中核对并处理。不要将密码发送到聊天中。</p>
+          <p className="mt-2 break-words">机器：{request.host} · 目录：{request.cwd}</p>
+          <pre className="my-3 whitespace-pre-wrap break-all font-mono text-2xs">{request.command}</pre>
+          <button className="rounded-lg border border-border px-4 py-2 disabled:opacity-40" onClick={cancel} disabled={submitting}>取消本次授权</button>
+        </div>}
 
         {request.method === 'confirm' && (
           <div className="flex shrink-0 justify-end gap-2">

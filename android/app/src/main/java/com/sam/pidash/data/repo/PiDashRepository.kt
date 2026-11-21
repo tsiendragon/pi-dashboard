@@ -2,6 +2,8 @@ package com.sam.pidash.data.repo
 
 import com.sam.pidash.data.local.BackendStore
 import com.sam.pidash.data.local.LiveCookieStore
+import com.sam.pidash.data.local.LiveDetailCache
+import com.sam.pidash.data.local.NoLiveDetailCache
 import com.sam.pidash.core.nowMillis
 import com.sam.pidash.data.remote.DashboardClient
 import com.sam.pidash.data.remote.WsFrame
@@ -34,13 +36,16 @@ class PiDashRepository(
     private val store: BackendStore,
     private val scope: CoroutineScope,
     liveCookies: LiveCookieStore,
+    liveDetailCache: LiveDetailCache = NoLiveDetailCache,
+    /** Offline transcripts can be switched off in Settings; the cache stays on disk until cleared. */
+    cacheEnabled: () -> Boolean = { true },
 ) {
     private val clients = mutableMapOf<String, DashboardClient>()
     private val clientJobs = mutableMapOf<String, Job>()
 
     private val _backends = MutableStateFlow<List<Backend>>(emptyList())
     val backends: StateFlow<List<Backend>> = _backends
-    val live = LivePiRepository(backends, scope, liveCookies)
+    val live = LivePiRepository(backends, scope, liveCookies, liveDetailCache, cacheEnabled)
 
     private val _slotsByBackend = MutableStateFlow<Map<String, List<ChatSlot>>>(emptyMap())
     private val _connection = MutableStateFlow<Map<String, ConnectionState>>(emptyMap())
@@ -290,6 +295,19 @@ class PiDashRepository(
 
     suspend fun stop(key: SessionKey) {
         clients[key.backendId]?.let { runCatching { it.stopSlot(key.slotKey) } }
+    }
+
+    /** Close (delete) a chat slot: the server shuts the Pi process down and drops it from the list. */
+    suspend fun closeChatSlot(key: SessionKey): Result<Unit> {
+        val client = clients[key.backendId]
+            ?: return Result.failure(IllegalStateException("后端未连接"))
+        val result = runCatching { client.deleteSlot(key.slotKey) }
+        if (result.isSuccess) {
+            _running.update { it - key }
+            _streaming.update { it - key }
+            runCatching { client.refreshSlots() }
+        }
+        return result
     }
 
     suspend fun createSlot(backendId: String): SessionKey? {

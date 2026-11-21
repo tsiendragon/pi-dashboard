@@ -315,12 +315,52 @@ export type LiveSessionCommand =
   | { type: 'shutdown' }
   | { type: 'feature_command'; leaseId: string; feature: 'btw'; command: BtwFeatureCommand }
   | { type: 'feature_command'; leaseId: string; feature: 'background-commands'; command: { type: 'background'; toolCallId: string } }
+  /** Read-only snapshot of prompts the bridge still holds before dispatch. */
+  | { type: 'get_queue' }
+  /** Withdraw one still-queued prompt; a dispatched prompt cannot be recalled. */
+  | { type: 'cancel_queue_item'; id: string }
   | { type: 'answer_ui'; id: string; value?: string; cancelled?: boolean }
+  | { type: 'answer_sudo'; id: string; password?: string; cancelled?: boolean }
+
+/**
+ * One decision the dashboard recorded: an extension request settled, a sudo run
+ * authorized, or a queued prompt withdrawn. Never contains a password or sudo argv.
+ */
+export interface LiveSessionAuditEntry {
+  at: number
+  processInstanceId: string
+  sessionId?: string
+  action: 'allowed' | 'denied' | 'answered' | 'cancelled' | 'authorized' | 'withdrawn'
+  method?: 'confirm' | 'select' | 'input' | 'editor' | 'sudo' | 'queue'
+  title?: string
+  client?: string
+  detail?: string
+}
+
+/** One prompt the bridge is still holding before dispatch (`get_queue`). */
+export interface LiveSessionQueueItem {
+  id: string
+  text: string
+  channel: string
+  deliverAs?: 'steer' | 'followUp'
+  imageCount: number
+}
+
+export interface LiveSessionQueue {
+  /** Oldest first; every one of these can still be withdrawn. */
+  items: LiveSessionQueueItem[]
+  /** Already handed to pi, so it cannot be recalled. */
+  active: { id: string; text: string } | null
+}
 
 /** A pending extension UI request projected from a live session (L1 emits `extension_ui`). */
 export interface LiveSessionUiRequest {
   id: string
-  method: 'confirm' | 'select' | 'input' | 'editor'
+  method: 'confirm' | 'select' | 'input' | 'editor' | 'sudo'
+  command?: string
+  cwd?: string
+  host?: string
+  expiresAt?: number
   title: string
   message?: string
   options?: string[]

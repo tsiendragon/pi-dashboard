@@ -1,11 +1,18 @@
 package com.sam.pidash.data.remote
 
 import com.sam.pidash.data.local.LiveCookieStore
+import com.sam.pidash.data.local.LiveCachedDetail
+import com.sam.pidash.data.local.LiveDetailCache
+import com.sam.pidash.data.local.LiveDetailCacheKey
+import com.sam.pidash.data.local.NoLiveDetailCache
 import com.sam.pidash.data.local.liveCookieBinding
 import com.sam.pidash.data.repo.LivePiRepository
 import com.sam.pidash.domain.model.Backend
+import com.sam.pidash.domain.model.LiveDetail
 import com.sam.pidash.domain.model.SessionKey
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -50,6 +57,19 @@ class LiveSessionClientTest {
     }
     @After fun teardown() { scope.cancel(); repositories.forEach { it.close() }; client.close(); server.stop(0) }
 
+    @Test fun sudoSecretNeverLeavesAnHttpConnectionButCancellationCan() = runBlocking {
+        val result = runCatching { client.command(process, buildJsonObject {
+            put("type", "answer_sudo"); put("id", "sudo-fixture"); put("password", "synthetic-secret")
+        }) }
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message?.contains("HTTPS") == true)
+        assertTrue(calls.isEmpty())
+        client.command(process, buildJsonObject { put("type", "answer_sudo"); put("id", "sudo-fixture"); put("cancelled", true) })
+        assertEquals(1, calls.size)
+        assertFalse(calls.single().body.contains("synthetic-secret"))
+        assertFalse(calls.single().body.contains("password"))
+    }
+
     @Test fun tokenSignInUsesOriginAndIndependentCookieWithEdgeAuthorization() = runBlocking {
         handler = {
             when (it.requestURI.path) {
@@ -86,6 +106,20 @@ class LiveSessionClientTest {
         assertTrue(calls.none { it.path.endsWith("/claim") || it.path.endsWith("/commands") || it.path.contains("/chat/") })
         assertTrue(calls[3].body.contains("\"processInstanceId\":\"$process\""))
         assertEquals("/api/live-session-groups/work/members/session-fixture", calls.last().path)
+    }
+
+    @Test fun orderAndAppearanceWritesUseProtectedEndpoints() = runBlocking {
+        cookies.save(backend, cookie)
+        handler = { if (it.requestURI.path == "/api/live-session-order") reply(it, """{"ok":true,"order":["session-fixture"]}""") else reply(it, """{"ok":true}""") }
+        assertEquals(listOf("session-fixture"), client.saveOrder(listOf("session-fixture")).order)
+        client.patchMeta(process, null, null, "🐱", "#5287be")
+        assertEquals(listOf("PUT", "PATCH"), calls.map { it.method })
+        assertEquals("/api/live-session-order", calls[0].path)
+        assertEquals("""{"order":["session-fixture"]}""", calls[0].body)
+        assertTrue(calls[1].body.contains("🐱"))
+        assertTrue(calls[1].body.contains("\"color\":\"#5287be\""))
+        assertTrue(calls.all { it.cookie == "pi_live_session=$cookie" })
+        assertTrue(calls.none { it.path.endsWith("/claim") })
     }
 
     @Test fun malformedGroupPathsFailBeforeSendingCredentials() = runBlocking {
@@ -200,7 +234,7 @@ class LiveSessionClientTest {
         assertFalse(liveCookieBinding(backend).contains(backend.token))
     }
 
-    private suspend fun repository(): LivePiRepository {
+    private suspend fun repository(cache: LiveDetailCache = NoLiveDetailCache): LivePiRepository {
         cookies.save(backend, cookie)
         handler = { when (it.requestURI.path) {
             "/api/live-sessions/repo-candidates" -> reply(it, """{"repos":[]}""")
@@ -208,10 +242,26 @@ class LiveSessionClientTest {
             "/api/live-session-meta" -> reply(it, """{"meta":{}}""")
             else -> reply(it, "{}", 404)
         } }
-        val repo = LivePiRepository(MutableStateFlow(listOf(backend)), scope, cookies).also { repositories.add(it) }
+        val repo = LivePiRepository(MutableStateFlow(listOf(backend)), scope, cookies, cache).also { repositories.add(it) }
         withTimeout(5000) { while (repo.candidates(backend.id).isFailure) delay(20) }
         calls.clear()
         return repo
+    }
+
+    @Test fun modelChoicesAreReusedBrieflyButForceRefreshAndAuthChangesBypassCache() = runBlocking {
+        val repo = repository()
+        val key = SessionKey(backend.id, process)
+        handler = { reply(it, """{"result":{"models":[{"provider":"fixture","id":"model"}]}}""") }
+        calls.clear()
+        assertEquals("model", repo.models(key).getOrThrow().single().id)
+        assertEquals("model", repo.models(key).getOrThrow().single().id)
+        assertEquals(1, calls.size)
+        assertTrue(repo.models(key, force = true).isSuccess)
+        assertEquals(2, calls.size)
+        cookies.save(backend, null)
+        // Even if a server fixture accepts the request, an old authenticated cache is not reused.
+        repo.models(key)
+        assertEquals(3, calls.size)
     }
 
     @Test fun machineOrganizationFailureDoesNotTurnConnectedLiveRowsIntoAnEmptyList() = runBlocking {
@@ -283,6 +333,67 @@ class LiveSessionClientTest {
         val bodies = calls.filter { it.path.endsWith("/commands") }.map { it.body }
         assertEquals(2, bodies.size)
         assertTrue(bodies.first().contains("\"type\":\"input\""))
+        assertTrue(bodies.none { it.contains("leaseId") })
+        assertTrue(calls.none { it.path.endsWith("/claim") || it.path.endsWith("/renew") })
+        assertTrue(repo.leases.value.isEmpty())
+    }
+
+    @Test fun asrConfigReadsAvailabilityAndModelWithoutClaiming() = runBlocking {
+        cookies.save(backend, cookie)
+        handler = {
+            reply(it, """{"available":true,"defaultModel":"qwen3-asr-flash-realtime","maxAudioBytes":10485760,"languages":[]}""")
+        }
+        val config = client.asrConfig()
+        assertTrue(config.available)
+        assertEquals("qwen3-asr-flash-realtime", config.defaultModel)
+        assertEquals(10_485_760L, config.maxAudioBytes)
+        assertEquals("GET", calls.single().method)
+        assertEquals("/api/asr/config", calls.single().path)
+        assertEquals(backend.baseUrl, calls.single().origin)
+        assertTrue(calls.none { it.path.contains("/claim") })
+    }
+
+    @Test fun machineLoadIsReadOnlyAndKeepsTheLastReadingOnFailure() = runBlocking {
+        val repo = repository()
+        handler = { reply(it, """{"cpuCount":8,"cpuPercent":23.4,"load1":1.2,"load5":1.0,"load15":0.8,"memoryTotalBytes":34359738368,"memoryUsedBytes":17179869184,"memoryAvailableBytes":17179869184,"memoryUsedPercent":50.0,"sampledAt":123}""") }
+        calls.clear()
+        repo.refreshMachineLoads()
+        val loaded = repo.machineLoads.value[backend.id]
+        assertNotNull(loaded)
+        assertEquals(8, loaded?.load?.cpuCount)
+        assertEquals(23.4, loaded?.load?.cpuPercent ?: -1.0, 0.0)
+        assertEquals(50.0, loaded?.load?.memoryUsedPercent ?: -1.0, 0.0)
+        assertNull(loaded?.error)
+        assertEquals(listOf("/api/system/load"), calls.map { it.path })
+        assertEquals(listOf("GET"), calls.map { it.method })
+        assertTrue(repo.leases.value.isEmpty())
+
+        handler = { reply(it, """{"error":"unavailable"}""", 500) }
+        repo.refreshMachineLoads()
+        val failed = repo.machineLoads.value[backend.id]
+        assertNotNull(failed?.load)
+        assertNotNull(failed?.error)
+        assertEquals(8, failed?.load?.cpuCount)
+    }
+
+    @Test fun modelAndThinkingSwitchesAreSharedEvenWhenAnotherClientHoldsControl() = runBlocking {
+        val repo = repository()
+        val key = SessionKey(backend.id, process)
+        repo.focus(key)
+        assertTrue(repo.refresh(key).isSuccess)
+        assertEquals("other-client-lease", repo.details.value[key]?.summary?.claim?.leaseId)
+        handler = {
+            if (it.requestURI.path.endsWith("/commands")) reply(it, """{"ok":true,"result":{}}""")
+            else reply(it, detail)
+        }
+        calls.clear()
+        // The WebUI sends both through its shared command path; the phone must match.
+        assertTrue(repo.setModel(key, "anthropic", "claude-sonnet").isSuccess)
+        assertTrue(repo.setThinking(key, "high").isSuccess)
+        val bodies = calls.filter { it.path.endsWith("/commands") }.map { it.body }
+        assertEquals(2, bodies.size)
+        assertTrue(bodies[0].contains("\"type\":\"set_model\""))
+        assertTrue(bodies[1].contains("\"type\":\"input\"") && bodies[1].contains("/effort high"))
         assertTrue(bodies.none { it.contains("leaseId") })
         assertTrue(calls.none { it.path.endsWith("/claim") || it.path.endsWith("/renew") })
         assertTrue(repo.leases.value.isEmpty())
@@ -375,6 +486,123 @@ class LiveSessionClientTest {
         assertTrue(calls.isEmpty())
     }
 
+    @Test fun cacheLoadMarksProvenanceAndServerSnapshotAlwaysWins() = runBlocking {
+        val cache = MemoryDetailCache().apply {
+            cached = LiveCachedDetail(cachedDetail(revision = 1, entry = "disk-old"), 1_000, 99_999, truncated = true)
+        }
+        val repo = repository(cache)
+        val key = SessionKey(backend.id, process)
+
+        repo.focus(key)
+        withTimeout(5000) { while (!repo.cachedSnapshots.value.containsKey(key) || repo.details.value[key] == null) delay(10) }
+        assertEquals("disk-old", repo.details.value[key]!!.entries.single().text())
+        assertTrue(repo.cachedSnapshots.value.getValue(key).truncated)
+
+        handler = { if (it.requestURI.path == "/api/live-sessions/$process") reply(it, serverDetail(revision = 2, entry = "server-new"))
+            else reply(it, "{}", 404) }
+        assertTrue(repo.refresh(key).isSuccess)
+        assertEquals("server-new", repo.details.value[key]!!.entries.single().text())
+        assertFalse(repo.cachedSnapshots.value.containsKey(key))
+    }
+
+    @Test fun aLateDiskLoadNeverOverwritesAServerSnapshot() = runBlocking {
+        val gate = CountDownLatch(1)
+        val cache = MemoryDetailCache().apply {
+            loadGate = gate
+            cached = LiveCachedDetail(cachedDetail(revision = 1, entry = "disk-old"), 1_000, 99_999, truncated = false)
+        }
+        val repo = repository(cache)
+        val key = SessionKey(backend.id, process)
+
+        repo.focus(key)
+        assertTrue(cache.loadStarted.await(5, TimeUnit.SECONDS))
+        handler = { if (it.requestURI.path == "/api/live-sessions/$process") reply(it, serverDetail(revision = 3, entry = "server-new"))
+            else reply(it, "{}", 404) }
+        assertTrue(repo.refresh(key).isSuccess)
+        assertEquals("server-new", repo.details.value[key]!!.entries.single().text())
+
+        gate.countDown()
+        withTimeout(5000) { while (!cache.loadFinished) delay(10) }
+        delay(100)
+        assertEquals("server-new", repo.details.value[key]!!.entries.single().text())
+        assertFalse(repo.cachedSnapshots.value.containsKey(key))
+    }
+
+    @Test fun changedCookieWhileCacheLoadsNeverDisplaysOldContent() = runBlocking {
+        val gate = CountDownLatch(1)
+        val cache = MemoryDetailCache().apply {
+            loadGate = gate
+            cached = LiveCachedDetail(cachedDetail(revision = 1, entry = "old-account"), 1_000, 99_999, truncated = false)
+        }
+        val repo = repository(cache)
+        val key = SessionKey(backend.id, process)
+        repo.focus(key)
+        assertTrue(cache.loadStarted.await(5, TimeUnit.SECONDS))
+        cookies.save(backend, null)
+        gate.countDown()
+        withTimeout(5000) { while (!cache.loadFinished) delay(10) }
+        delay(100)
+        assertNull(repo.details.value[key])
+        assertFalse(repo.cachedSnapshots.value.containsKey(key))
+    }
+
+    @Test fun aWriteRacingLogoutIsRemovedAfterItFinishes() = runBlocking {
+        val gate = CountDownLatch(1)
+        val cache = MemoryDetailCache().apply { saveGate = gate }
+        val repo = repository(cache)
+        val key = SessionKey(backend.id, process)
+        repo.focus(key)
+        assertTrue(repo.refresh(key).isSuccess)
+        repo.unfocus(key)
+        assertTrue(cache.saveStarted.await(5, TimeUnit.SECONDS))
+        cookies.save(backend, null)
+        gate.countDown()
+        withTimeout(5000) { while (cache.removed.none { it.processInstanceId == process }) delay(10) }
+        assertTrue(cache.removed.any { it.processInstanceId == process })
+    }
+
+    @Test fun anAuthoritativeSnapshotCanReplaceACacheWithHigherOldSequence() = runBlocking {
+        val old = cachedDetail(revision = 30, entry = "old-cache")
+        val cache = MemoryDetailCache().apply {
+            cached = LiveCachedDetail(old.copy(summary = old.summary.copy(eventSequence = 100)), 1_000, 99_999, truncated = false)
+        }
+        val repo = repository(cache)
+        val key = SessionKey(backend.id, process)
+        repo.focus(key)
+        withTimeout(5000) { while (repo.details.value[key] == null) delay(10) }
+        handler = { if (it.requestURI.path == "/api/live-sessions/$process") reply(it, serverDetail(revision = 1, entry = "authoritative")) else reply(it, "{}", 404) }
+        assertTrue(repo.refresh(key).isSuccess)
+        assertEquals("authoritative", repo.details.value[key]!!.entries.single().text())
+        assertFalse(repo.cachedSnapshots.value.containsKey(key))
+    }
+
+    @Test fun unauthorizedAndRemovedSessionsClearTheirCachedBodies() = runBlocking {
+        val cache = MemoryDetailCache()
+        val repo = repository(cache)
+        val key = SessionKey(backend.id, process)
+
+        handler = { when (it.requestURI.path) {
+            "/api/live-sessions" -> reply(it, """{"sessions":[{"processInstanceId":"$process","sessionId":"session-fixture","cwd":"/allowed"}]}""")
+            "/api/live-session-meta" -> reply(it, """{"meta":{}}""")
+            else -> reply(it, "{}", 404)
+        } }
+        assertTrue(repo.refreshMachine(backend.id).isSuccess)
+        withTimeout(5000) { while (repo.sessions.value.isEmpty()) delay(10) }
+
+        handler = { when (it.requestURI.path) {
+            "/api/live-sessions" -> reply(it, """{"sessions":[]}""")
+            "/api/live-session-meta" -> reply(it, """{"meta":{}}""")
+            else -> reply(it, "{}", 404)
+        } }
+        assertTrue(repo.refreshMachine(backend.id).isSuccess)
+        withTimeout(5000) { while (cache.removed.none { it.processInstanceId == process }) delay(10) }
+
+        handler = { reply(it, """{"error":"authentication_required"}""", 401) }
+        assertTrue(repo.refreshMachine(backend.id).isFailure)
+        withTimeout(5000) { while (backend.id !in cache.clearedBackends) delay(10) }
+        assertTrue(cache.removed.any { it.processInstanceId == process })
+    }
+
     private data class Call(val method: String, val path: String, val origin: String?, val authorization: String?, val cookie: String?, val body: String)
     private class MemoryCookies : LiveCookieStore {
         private val values = ConcurrentHashMap<String, String>()
@@ -383,6 +611,51 @@ class LiveSessionClientTest {
             if (cookie == null) values.remove(liveCookieBinding(backend)) else values[liveCookieBinding(backend)] = cookie
         }
     }
+    private fun kotlinx.serialization.json.JsonElement.text(): String =
+        (this as kotlinx.serialization.json.JsonObject)["text"]!!.toString().trim('"')
+
+    private fun cachedDetail(revision: Long, entry: String): LiveDetail =
+        pidashJson.decodeFromJsonElement(LiveDetail.serializer(), pidashJson.parseToJsonElement(serverDetail(revision, entry)))
+
+    private fun serverDetail(revision: Long, entry: String): String =
+        """{"summary":{"processInstanceId":"$process","sessionId":"session-fixture","cwd":"/allowed/project","revision":$revision},"entries":[{"text":"$entry"}]}"""
+
+    private class MemoryDetailCache : LiveDetailCache {
+        @Volatile var cached: LiveCachedDetail? = null
+        @Volatile var loadGate: CountDownLatch? = null
+        @Volatile var saveGate: CountDownLatch? = null
+        @Volatile var loadFinished = false
+        val loadStarted = CountDownLatch(1)
+        val saveStarted = CountDownLatch(1)
+        val removed = CopyOnWriteArrayList<LiveDetailCacheKey>()
+        val clearedBackends = CopyOnWriteArrayList<String>()
+
+        override suspend fun load(key: LiveDetailCacheKey, now: Long): LiveCachedDetail? {
+            loadStarted.countDown()
+            return try {
+                loadGate?.await(5, TimeUnit.SECONDS)
+                cached
+            } finally {
+                loadFinished = true
+            }
+        }
+
+        override suspend fun save(key: LiveDetailCacheKey, detail: LiveDetail, now: Long): Boolean {
+            saveStarted.countDown()
+            saveGate?.await(5, TimeUnit.SECONDS)
+            return true
+        }
+        override suspend fun remove(key: LiveDetailCacheKey) { removed += key }
+        override suspend fun stats(): com.sam.pidash.data.local.LiveDetailCacheStats =
+            com.sam.pidash.data.local.LiveDetailCacheStats()
+
+        override suspend fun clearAll() {
+            cached = null
+        }
+
+        override suspend fun clearBackend(backendId: String) { clearedBackends += backendId }
+    }
+
     private fun reply(exchange: FixtureExchange, body: String, status: Int = 200) {
         val bytes = body.toByteArray()
         exchange.responseHeaders.set("Content-Type", "application/json")
