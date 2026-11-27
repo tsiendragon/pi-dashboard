@@ -26,11 +26,21 @@ data class LiveSummary(
     val eventSequence: Long = 0,
     val capabilities: List<String> = emptyList(),
     val contextUsage: LiveContextUsage? = null,
+    val git: LiveGitInfo? = null,
 ) {
     val title: String get() = sessionName?.takeIf { it.isNotBlank() } ?: "Pi $pid"
     val canShutdown: Boolean get() = mode == "tui" && status != "reconnecting" && "session_shutdown" in capabilities
+    /** `/clear` is an extension command; never send it as plain text without this capability. */
+    val canClear: Boolean get() = mode == "tui" && status != "reconnecting" && "session_clear" in capabilities
 }
 
+@Serializable
+data class LiveGitInfo(
+    val root: String? = null,
+    val branch: String? = null,
+    /** Server-scrubbed remote URL; absent for non-git directories or repos without a remote. */
+    val remoteUrl: String? = null,
+)
 @Serializable
 data class LiveModel(val provider: String, val id: String)
 @Serializable
@@ -88,6 +98,10 @@ data class LiveQueue(val items: List<LiveQueueItem> = emptyList(), val active: L
 data class LiveMeta(val tags: List<String> = emptyList(), val pinned: Boolean = false, val tmux: String? = null, val emoji: String = "", val color: String = "")
 @Serializable
 data class LiveRepoCandidate(val name: String, val path: String, val git: Boolean = false)
+
+/** One skill advertised by the dashboard host; names are inserted as `/skill:<name>`. */
+@Serializable
+data class LiveSkill(val name: String, val description: String = "")
 @Serializable
 data class LiveStartOptions(val roots: List<String> = emptyList())
 @Serializable
@@ -239,6 +253,12 @@ data class LiveTimelineItem(
     val text: String,
     val timestamp: Long = 0,
     val thinking: String? = null,
+    /**
+     * Every thinking block in record order, including empty blocks whose provider
+     * intentionally hides the reasoning (for example encrypted GPT reasoning).
+     * An empty block still means a thinking step happened; the UI shows an icon for it.
+     */
+    val thinkingBlocks: List<String> = emptyList(),
     val toolName: String? = null,
     val isError: Boolean = false,
     val entryId: String? = null,

@@ -45,6 +45,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sam.pidash.ui.common.SegmentedTabs
+import com.sam.pidash.ui.common.rememberCopyText
 import com.sam.pidash.ui.common.PulsingDot
 import com.sam.pidash.ui.common.rememberAttachmentBitmap
 import com.sam.pidash.ui.markdown.MarkdownBody
@@ -67,7 +68,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sam.pidash.data.remote.externalUrlAllowed
@@ -75,12 +75,13 @@ import com.sam.pidash.data.remote.projectLiveActivities
 import com.sam.pidash.data.remote.projectLiveTimeline
 import com.sam.pidash.domain.model.AppQuote
 import com.sam.pidash.domain.model.AppReviewItem
+import com.sam.pidash.domain.model.FileLinkPath
 import com.sam.pidash.domain.model.composeOutgoing
 import com.sam.pidash.data.remote.backgroundSnapshot
 import com.sam.pidash.data.remote.activeBackgroundTasks
 import com.sam.pidash.data.remote.scheduleSummary
 import com.sam.pidash.data.remote.proofJobs
-import com.sam.pidash.data.remote.subagentWork
+import com.sam.pidash.data.remote.subagentWorkflow
 import com.sam.pidash.data.remote.liveGoalAnchor
 import com.sam.pidash.domain.model.LiveSessionTree
 import com.sam.pidash.domain.model.goalSummary
@@ -104,6 +105,7 @@ import com.sam.pidash.domain.model.runningOperationStatus
 import com.sam.pidash.domain.model.SessionKey
 import com.sam.pidash.domain.model.VoiceInputPhase
 import com.sam.pidash.domain.model.appendVoiceTranscript
+import com.sam.pidash.domain.model.voicePolishContext
 import com.sam.pidash.ui.theme.Radii
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
@@ -116,6 +118,13 @@ private data class LiveScrollObservation(
     val lastEnd: Int,
     val viewportEnd: Int,
 )
+
+private sealed interface LivePreviewState {
+    val path: String
+    data class Loading(override val path: String) : LivePreviewState
+    data class Text(override val path: String, val content: String) : LivePreviewState
+    data class Pdf(override val path: String, val bytes: ByteArray) : LivePreviewState
+}
 
 private val liveQuickPrompts = listOf(
     "交接存档" to "帮我把目前的进展更新到交接文档中，写一份 session-handoff 摘要",
@@ -152,6 +161,7 @@ fun LiveSessionScreen(
     var draft by rememberSaveable(sessionKey.backendId, sessionKey.slotKey) { mutableStateOf("") }
     var composerFocused by remember(sessionKey) { mutableStateOf(false) }
     var promptsOpen by remember(sessionKey) { mutableStateOf(false) }
+    var skillPickerOpen by remember(sessionKey) { mutableStateOf(false) }
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val showComposerTools = (composerFocused && imeVisible) || promptsOpen
     val composerMaxHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.35f).coerceIn(96.dp, 220.dp)
@@ -159,6 +169,8 @@ fun LiveSessionScreen(
     // Quotes and annotations reuse the WebUI's message shapes, so the agent sees
     // the same blockquote/comment round from either client.
     var files by remember(sessionKey) { mutableStateOf(emptyList<FileAttachments.TextAttachment>()) }
+    var uploadedFiles by remember(sessionKey) { mutableStateOf(emptyList<FileAttachments.UploadedFile>()) }
+    var uploadingFile by remember(sessionKey) { mutableStateOf(false) }
     var quotes by remember(sessionKey) { mutableStateOf(emptyList<AppQuote>()) }
     var reviews by remember(sessionKey) { mutableStateOf(emptyList<AppReviewItem>()) }
     var annotating by remember(sessionKey) { mutableStateOf<AppReviewItem?>(null) }
@@ -172,10 +184,12 @@ fun LiveSessionScreen(
     var showGoal by remember(sessionKey) { mutableStateOf(false) }
     var showBackground by remember(sessionKey) { mutableStateOf(false) }
     var showProofJobs by remember(sessionKey) { mutableStateOf(false) }
+    var showSubagentWorkflow by remember(sessionKey) { mutableStateOf(false) }
     var backgroundSelected by remember(sessionKey) { mutableStateOf<String?>(null) }
-    // Read-only file preview: path plus loaded text (null while fetching).
-    var preview by remember(sessionKey) { mutableStateOf<Pair<String, String?>?>(null) }
+    // Read-only file preview: text (Markdown/plain) or rendered PDF pages.
+    var preview by remember(sessionKey) { mutableStateOf<LivePreviewState?>(null) }
     var previewError by remember(sessionKey) { mutableStateOf<String?>(null) }
+    var previewRequest by remember(sessionKey) { mutableIntStateOf(0) }
     var busy by remember(sessionKey) { mutableStateOf(false) }
     var aborting by remember(sessionKey) { mutableStateOf(false) }
     var notice by remember(sessionKey) { mutableStateOf<String?>(null) }
@@ -184,12 +198,34 @@ fun LiveSessionScreen(
     val notifier = remember { (context.applicationContext as PiDashApp).notifier }
     val settingsPrefs = remember { (context.applicationContext as PiDashApp).settingsPrefs }
     val keyboard = LocalSoftwareKeyboardController.current
+    val voicePolish by settingsPrefs.voicePolish.collectAsState()
+    val voicePolishUseContext by settingsPrefs.voicePolishContext.collectAsState()
+    val latestSummary by rememberUpdatedState(summary)
+    val latestTimeline by rememberUpdatedState(timeline)
+    val latestDraft by rememberUpdatedState(draft)
+    val latestVoicePolish by rememberUpdatedState(voicePolish)
+    val latestVoicePolishContext by rememberUpdatedState(voicePolishUseContext)
     // Voice text is appended on the main thread by the controller; audio itself never
     // leaves this controller's memory except as PCM frames on the ASR WebSocket.
     val voice = remember(sessionKey) {
         VoiceInputController(
             openSocket = { listener -> live.openAsrSocket(sessionKey.backendId, listener) },
             onTranscript = { text -> draft = appendVoiceTranscript(draft, text) },
+            polish = { raw ->
+                if (!latestVoicePolish) raw
+                else {
+                    val context = voicePolishContext(
+                        latestSummary,
+                        latestTimeline,
+                        latestDraft,
+                        includeContext = latestVoicePolishContext,
+                    )
+                    // Cleanup is optional: keep the recognized words if the small model is
+                    // unavailable, slow, rate-limited, or the dashboard predates this endpoint.
+                    live.polishVoice(sessionKey.backendId, raw, context).getOrNull()?.text
+                        ?.takeIf { it.isNotBlank() } ?: raw
+                }
+            },
         )
     }
     val voiceState by voice.state.collectAsState()
@@ -259,12 +295,18 @@ fun LiveSessionScreen(
         }
     }
     // Phone files are not on the agent's machine, so text is inlined and PDFs become
-    // image parts — both shapes the Live protocol already accepts.
+    // image parts — both shapes the Live protocol already accepts. Word is uploaded
+    // whole to the host, then the prompt carries the returned path.
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             notice = null
             scope.launch {
-                uris.take(FileAttachments.MAX_FILES).forEach { uri ->
+                val remaining = (FileAttachments.MAX_FILES - files.size - uploadedFiles.size).coerceAtLeast(0)
+                if (remaining == 0) {
+                    notice = "最多附加 ${FileAttachments.MAX_FILES} 个文本/Word 文件"
+                    return@launch
+                }
+                uris.take(remaining).forEach { uri ->
                     val name = FileAttachments.displayName(context, uri)
                     val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
                     when {
@@ -290,6 +332,35 @@ fun LiveSessionScreen(
                             },
                             onFailure = { error -> notice = error.message ?: "无法读取 PDF" },
                         )
+                        FileAttachments.isWordFile(name, mime) -> {
+                            uploadingFile = true
+                            try {
+                                FileAttachments.readForUpload(context, uri).fold(
+                                    onSuccess = { request ->
+                                        repo.live.uploadFiles(sessionKey.backendId, listOf(request)).fold(
+                                            onSuccess = { paths ->
+                                                val path = paths.firstOrNull()
+                                                if (path.isNullOrBlank()) {
+                                                    notice = "Word 上传失败：服务器未返回路径"
+                                                } else {
+                                                    val merged = uploadedFiles + FileAttachments.UploadedFile(name, path, request.sizeBytes)
+                                                    if (files.size + merged.size > FileAttachments.MAX_FILES) {
+                                                        notice = "最多附加 ${FileAttachments.MAX_FILES} 个文本/Word 文件"
+                                                    } else {
+                                                        uploadedFiles = merged
+                                                        notice = "已上传 Word：$name"
+                                                    }
+                                                }
+                                            },
+                                            onFailure = { error -> notice = "Word 上传失败：${error.message ?: "请检查服务器"}" },
+                                        )
+                                    },
+                                    onFailure = { error -> notice = error.message ?: "无法读取 Word" },
+                                )
+                            } finally {
+                                uploadingFile = false
+                            }
+                        }
                         FileAttachments.isTextFile(name) -> FileAttachments.readText(context, uri).fold(
                             onSuccess = { file ->
                                 val merged = files + file
@@ -298,7 +369,7 @@ fun LiveSessionScreen(
                             },
                             onFailure = { error -> notice = error.message ?: "无法读取文件" },
                         )
-                        else -> notice = "不支持：$name${mime?.let { "（$it）" } ?: ""}。支持图片、PDF 与文本文件。"
+                        else -> notice = "不支持：$name${mime?.let { "（$it）" } ?: ""}。支持图片、PDF、文本文件和 Word 文档。"
                     }
                 }
             }
@@ -365,7 +436,7 @@ fun LiveSessionScreen(
     val background = remember(detail) { backgroundSnapshot(detail) }
     val schedules = remember(detail) { scheduleSummary(detail) }
     val proofJobList = remember(detail) { proofJobs(detail) }
-    val subagentWorkSummary = remember(detail) { subagentWork(detail) }
+    val subagentWorkList = remember(detail) { subagentWorkflow(detail) }
     val workState = liveWorkState(
         agentStatus = summary?.status,
         live = cachedSnapshot == null && backendStates[sessionKey.backendId]?.connected == true,
@@ -373,9 +444,13 @@ fun LiveSessionScreen(
         schedule = schedules,
         needsInput = detail?.pendingUi?.any { it.id !in answered } == true,
         proofJobs = proofJobList,
-        subagentWork = subagentWorkSummary,
+        subagentWorkflow = subagentWorkList,
     )
     val goalState = remember(goal) { goalSummary(goal) }
+    val sessionPath = remember(summary?.canonicalCwd, summary?.cwd) {
+        summary?.canonicalCwd?.takeIf { it.isNotBlank() } ?: summary?.cwd.orEmpty()
+    }
+    val copyText = rememberCopyText()
     // The complete view and the detail page share one grouping: consecutive thinking and
     // tool calls fold into a single trace block instead of alternating cards and bare rows.
     val rows = remember(timeline) { groupActivityDetail(timeline) }
@@ -505,13 +580,38 @@ fun LiveSessionScreen(
         }.onFailure { notice = "无法打开链接：${it.message}" }
     }
 
+    fun closePreview() {
+        previewRequest++
+        preview = null
+    }
+
     fun openPathPreview(path: String) {
         previewError = null
-        preview = path to null
+        val cwd = summary?.canonicalCwd?.takeIf { it.isNotBlank() } ?: summary?.cwd
+        val resolved = FileLinkPath.resolve(path, cwd)
+        if (resolved == null) {
+            previewError = "无法识别文件路径：$path"
+            return
+        }
+        val request = ++previewRequest
+        val pdf = FileLinkPath.isPdf(resolved)
+        preview = LivePreviewState.Loading(resolved)
         scope.launch {
-            repo.live.readFile(sessionKey.backendId, path).fold(
-                onSuccess = { text -> preview = path to text },
-                onFailure = { error -> preview = null; previewError = error.message ?: "无法读取文件" },
+            val loaded = if (pdf) {
+                repo.live.readFileBytes(sessionKey.backendId, resolved).map { LivePreviewState.Pdf(resolved, it) as LivePreviewState }
+            } else {
+                repo.live.readFile(sessionKey.backendId, resolved).map { LivePreviewState.Text(resolved, it) as LivePreviewState }
+            }
+            if (request != previewRequest) return@launch
+            loaded.fold(
+                onSuccess = { preview = it },
+                onFailure = { error ->
+                    preview = null
+                    val reason = error.message ?: "无法读取文件"
+                    previewError = if (pdf && reason.contains("HTTP 404")) {
+                        "服务器不支持 PDF 预览；请更新并重启 Dashboard 后再试"
+                    } else reason
+                },
             )
         }
     }
@@ -634,12 +734,33 @@ fun LiveSessionScreen(
                             DropdownMenuItem(text = { Text("新建 Live Pi 会话…") }, enabled = !busy, onClick = {
                                 menu = false; dialog = "new-session"
                             })
+                            val canClear = summary?.canClear == true
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (canClear) "清空会话（保留旧记录）" else "清空会话（扩展不支持）",
+                                    )
+                                },
+                                enabled = !busy && cachedSnapshot == null && canClear,
+                                onClick = {
+                                    menu = false; notice = null
+                                    perform(
+                                        if (summary?.status == "idle") "已请求清空；新会话就绪后会自动切换"
+                                        else "已请求清空；当前回合结束后会自动切换"
+                                    ) { live.clearSession(sessionKey) }
+                                },
+                            )
                             DropdownMenuItem(text = { Text("关闭会话…", color = MaterialTheme.colorScheme.error) },
                                 enabled = !busy && cachedSnapshot == null && summary?.canShutdown == true,
                                 onClick = { menu = false; dialog = "shutdown" })
                             DropdownMenuItem(text = { Text("刷新") }, enabled = !busy && !pulling, onClick = {
                                 menu = false; perform("已刷新", allowCached = true) { live.refresh(sessionKey) }
                             })
+                            DropdownMenuItem(
+                                text = { Text("复制会话路径") },
+                                enabled = sessionPath.isNotBlank(),
+                                onClick = { menu = false; copyText(sessionPath) },
+                            )
                             listOf("meta" to "改名 / 表情 / 颜色 / 标签", "model" to "选择模型", "thinking" to "思考强度",
                                 "tree" to "会话树（只读）").forEach { (id, label) ->
                                 DropdownMenuItem(text = { Text(label) }, enabled = !busy, onClick = { menu = false; notice = null; dialog = id })
@@ -670,6 +791,20 @@ fun LiveSessionScreen(
                                     backgroundSelected = background?.activeBackgroundTasks()?.lastOrNull()?.taskId
                                     showBackground = true
                                 },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when {
+                                            subagentWorkList == null -> "子 Agent / 工作流（扩展未提供）…"
+                                            subagentWorkList.activeCount > 0 -> "子 Agent / 工作流（${subagentWorkList.activeCount} 项进行中）…"
+                                            subagentWorkList.hasRecords -> "子 Agent / 工作流（只读记录）…"
+                                            else -> "子 Agent / 工作流（暂无记录）…"
+                                        }
+                                    )
+                                },
+                                enabled = subagentWorkList != null,
+                                onClick = { menu = false; notice = null; showSubagentWorkflow = true },
                             )
                             DropdownMenuItem(
                                 text = { Text(if (goal == null) "目标（未设置）…" else "目标（${goalState?.statusLabel ?: "已设置"}）…") },
@@ -725,7 +860,9 @@ fun LiveSessionScreen(
                 LiveWorkStatusBar(workState, canOpenBackground = background != null, onOpenBackground = {
                     backgroundSelected = background?.activeBackgroundTasks()?.lastOrNull()?.taskId
                     showBackground = true
-                }, onOpenProofJobs = { showProofJobs = true })
+                }, onOpenProofJobs = { showProofJobs = true }, onOpenSubagentWorkflow = {
+                    if (subagentWorkList != null) showSubagentWorkflow = true
+                })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = Tints.Hairline))
             }
         },
@@ -785,6 +922,33 @@ fun LiveSessionScreen(
                                 maxLines = 1,
                             )
                             IconButton(onClick = { files = files - file }, modifier = Modifier.size(22.dp)) {
+                                Icon(Icons.Filled.Close, "移除 ${file.name}", Modifier.size(14.dp))
+                            }
+                        }
+                    }
+                }
+                if (uploadingFile) Text(
+                    "Word 文件上传中…",
+                    modifier = Modifier.fillMaxWidth().padding(start = Spacing.md, bottom = 2.dp),
+                    style = PiType.caption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (uploadedFiles.isNotEmpty()) Row(
+                    Modifier.fillMaxWidth().padding(bottom = 4.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    uploadedFiles.forEach { file ->
+                        Row(
+                            Modifier.background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(6.dp))
+                                .padding(start = 6.dp, end = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "${file.name} · ${FileAttachments.humanSize(file.sizeBytes)} · 已上传",
+                                style = PiType.micro,
+                                maxLines = 1,
+                            )
+                            IconButton(onClick = { uploadedFiles = uploadedFiles - file }, modifier = Modifier.size(22.dp)) {
                                 Icon(Icons.Filled.Close, "移除 ${file.name}", Modifier.size(14.dp))
                             }
                         }
@@ -985,10 +1149,10 @@ fun LiveSessionScreen(
                         }
                     }
                 } else null
-                val canSend = !busy && cachedSnapshot == null && summary != null &&
+                val canSend = !busy && !uploadingFile && cachedSnapshot == null && summary != null &&
                     voiceState.phase == VoiceInputPhase.Idle &&
                     (draft.isNotBlank() || attachments.isNotEmpty() || files.isNotEmpty() ||
-                        quotes.isNotEmpty() || reviews.isNotEmpty()) &&
+                        uploadedFiles.isNotEmpty() || quotes.isNotEmpty() || reviews.isNotEmpty()) &&
                     ImageAttachments.validate(attachments) == null
                 ComposerPill(
                     draft = draft,
@@ -1002,7 +1166,12 @@ fun LiveSessionScreen(
                         val sentQuotes = quotes
                         val sentReviews = reviews
                         val sentFiles = files
-                        val text = composeOutgoing(typed, sentQuotes, sentReviews, FileAttachments.prefix(sentFiles))
+                        val sentUploaded = uploadedFiles
+                        val filePrefix = listOf(
+                            FileAttachments.prefix(sentFiles),
+                            FileAttachments.uploadedPrefix(sentUploaded),
+                        ).filter { it.isNotBlank() }.joinToString("\n\n")
+                        val text = composeOutgoing(typed, sentQuotes, sentReviews, filePrefix)
                         perform("已发送") {
                             live.send(sessionKey, text, deliverAs, images).onSuccess {
                                 queueRevision++
@@ -1010,6 +1179,7 @@ fun LiveSessionScreen(
                                 if (draft == typed) draft = ""
                                 if (attachments == images) attachments = emptyList()
                                 if (files == sentFiles) files = emptyList()
+                                if (uploadedFiles == sentUploaded) uploadedFiles = emptyList()
                                 if (quotes == sentQuotes) quotes = emptyList()
                                 if (reviews == sentReviews) reviews = emptyList()
                                 if (settingsPrefs.collapseKeyboard.value) keyboard?.hide()
@@ -1046,6 +1216,12 @@ fun LiveSessionScreen(
                             ContextUsageSummary(summary?.contextUsage, cachedSnapshot != null,
                                 backendStates[sessionKey.backendId]?.connected == true && summary?.status != "reconnecting")
                             HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("技能…（筛选并插入）") },
+                                enabled = !busy && summary != null,
+                                onClick = { addMenu = false; skillPickerOpen = true },
+                            )
+                            HorizontalDivider()
                             if (addMenuShowTools) {
                                 DropdownMenuItem(
                                     text = { Text("模型：${summary?.model?.id ?: "选择模型"}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -1072,8 +1248,8 @@ fun LiveSessionScreen(
                                 onClick = { addMenu = false; picker.launch("image/*") },
                             )
                             DropdownMenuItem(
-                                text = { Text("图片 / 文本 / PDF 文件") },
-                                enabled = files.size < FileAttachments.MAX_FILES,
+                                text = { Text("图片 / 文本 / PDF / Word 文件") },
+                                enabled = !uploadingFile && files.size + uploadedFiles.size < FileAttachments.MAX_FILES,
                                 onClick = { addMenu = false; filePicker.launch(arrayOf("*/*")) },
                             )
                             HorizontalDivider()
@@ -1368,6 +1544,13 @@ fun LiveSessionScreen(
         if (showProofJobs && proofJobList != null) {
             ProofJobsDialog(proofJobList, stale = !workState.isLive, onDismiss = { showProofJobs = false })
         }
+        if (showSubagentWorkflow && subagentWorkList != null) {
+            SubagentWorkflowDialog(
+                work = subagentWorkList,
+                stale = !workState.isLive,
+                onDismiss = { showSubagentWorkflow = false },
+            )
+        }
         if (showGoal) {
             val current = goal
             if (current == null) {
@@ -1556,34 +1739,62 @@ fun LiveSessionScreen(
                 confirmButton = { TextButton(onClick = { dismiss() }) { Text("知道了") } })
         }
 
+        if (skillPickerOpen) LiveSkillPickerSheet(
+            repo = live,
+            backendId = sessionKey.backendId,
+            cwd = summary?.canonicalCwd?.takeIf { it.isNotBlank() } ?: summary?.cwd,
+            draft = draft,
+            onDismiss = { skillPickerOpen = false },
+            onApply = { name ->
+                val next = insertSkillDraft(draft, name)
+                if (next == null) {
+                    notice = "技能名包含不支持的字符，未插入"
+                } else {
+                    draft = next
+                    skillPickerOpen = false
+                    notice = "已插入技能：$name"
+                }
+            },
+        )
+
         previewError?.let { message ->
             AlertDialog(shape = Radii.sheet, onDismissRequest = { previewError = null }, title = { Text("预览失败", style = PiType.pageTitle) },
                 text = { Text(message) }, confirmButton = { TextButton(onClick = { previewError = null }) { Text("知道了") } })
         }
-        preview?.let { (path, content) ->
-            Dialog(onDismissRequest = { preview = null }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-                Surface(Modifier.fillMaxSize()) {
-                    Column(Modifier.fillMaxSize().padding(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SelectionContainer { Text(path, Modifier.weight(1f), style = PiType.action, maxLines = 2) }
-                            TextButton(onClick = { preview = null }) { Text("关闭") }
-                        }
-                        HorizontalDivider()
-                        if (content == null) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("读取中…") }
-                        else if (path.endsWith(".md", true) || path.endsWith(".markdown", true)) {
-                            SelectionContainer {
-                                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                                    MarkdownBody(content, onOpenPath = ::openPathPreview, onOpenUrl = ::openExternalUrl)
+        preview?.let { current ->
+            when (current) {
+                is LivePreviewState.Pdf -> PdfPreviewDialog(current.path, current.bytes, ::closePreview)
+                is LivePreviewState.Loading, is LivePreviewState.Text -> {
+                    val path = current.path
+                    val content = (current as? LivePreviewState.Text)?.content
+                    Dialog(onDismissRequest = ::closePreview, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                        Surface(Modifier.fillMaxSize()) {
+                            Column(Modifier.fillMaxSize().padding(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SelectionContainer { Text(path, Modifier.weight(1f), style = PiType.action, maxLines = 2) }
+                                    TextButton(onClick = ::closePreview) { Text("关闭") }
                                 }
-                            }
-                        } else {
-                            // Plain files are shown verbatim: monospace, no markdown guessing.
-                            SelectionContainer {
-                                Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                                    Text(
-                                        content.ifBlank { "（空文件）" },
-                                        style = PiType.subhead.copy(fontFamily = FontFamily.Monospace),
-                                    )
+                                HorizontalDivider()
+                                if (content == null) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("读取中…") }
+                                else if (FileLinkPath.isMarkdown(path)) {
+                                    SelectionContainer {
+                                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                                            MarkdownBody(content, onOpenPath = ::openPathPreview, onOpenUrl = ::openExternalUrl)
+                                        }
+                                    }
+                                } else {
+                                    // Plain files are shown verbatim: monospace, no markdown guessing.
+                                    SelectionContainer {
+                                        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                                            Text(
+                                                content.ifBlank { "（空文件）" },
+                                                style = PiType.subhead.copy(
+                                                    fontFamily = PiType.codeFamily,
+                                                    fontFeatureSettings = PiType.codeFeatureSettings,
+                                                ),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1638,7 +1849,10 @@ fun LiveSessionScreen(
             }
             SelectionContainer {
                 Text(item.text.ifBlank { if (item.thinking.isNullOrBlank()) "（等待内容…）" else "（思考中）" },
-                    style = if (tool) PiType.subhead.copy(fontFamily = FontFamily.Monospace) else PiType.callout)
+                    style = if (tool) PiType.subhead.copy(
+                        fontFamily = PiType.codeFamily,
+                        fontFeatureSettings = PiType.codeFeatureSettings,
+                    ) else PiType.callout)
             }
             if (item.role == "user" && item.forkable && !item.entryId.isNullOrBlank()) {
                 TextButton(enabled = enabled, onClick = { onFork(item.entryId) }) { Text("从此消息分叉…") }

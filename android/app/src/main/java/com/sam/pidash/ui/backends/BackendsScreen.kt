@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -93,9 +94,12 @@ fun BackendsScreen(repo: PiDashRepository, onBack: () -> Unit) {
     val theme by displayPrefs.theme.collectAsState()
     val codeScale by settingsPrefs.codeScale.collectAsState()
     val collapseKeyboard by settingsPrefs.collapseKeyboard.collectAsState()
+    val voicePolish by settingsPrefs.voicePolish.collectAsState()
+    val voicePolishContext by settingsPrefs.voicePolishContext.collectAsState()
     var editing by remember { mutableStateOf<Backend?>(null) }
     var deleting by remember { mutableStateOf<Backend?>(null) }
     var alertsEnabled by remember { mutableStateOf(notifier.prefs.enabled) }
+    var showModelProviders by remember { mutableStateOf(false) }
     var alertsNeedsPermission by remember { mutableStateOf(false) }
     // Android 13+: ask once, after saying why. The system dialog is a one-shot; a user who
     // says no can still turn it on from system settings, so we link there instead of
@@ -105,6 +109,16 @@ fun BackendsScreen(repo: PiDashRepository, onBack: () -> Unit) {
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         alertsNeedsPermission = !granted
         if (granted) { notifier.prefs.enabled = true; alertsEnabled = true }
+    }
+
+    if (showModelProviders) {
+        ModelProvidersScreen(
+            repo = repo,
+            backends = backends,
+            initialBackendId = backends.firstOrNull()?.id.orEmpty(),
+            onBack = { showModelProviders = false },
+        )
+        return
     }
 
     Scaffold(
@@ -192,10 +206,72 @@ fun BackendsScreen(repo: PiDashRepository, onBack: () -> Unit) {
                         }
                         Switch(checked = collapseKeyboard, onCheckedChange = settingsPrefs::setCollapseKeyboard)
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = Tints.Hairline))
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.md),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
+                            Text("识别后润色", style = PiType.callout, maxLines = 1)
+                            Text(
+                                "用服务器配置的小模型修正同音字、断句和标点；失败或超时会保留原始识别。",
+                                style = PiType.caption,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = voicePolish, onCheckedChange = settingsPrefs::setVoicePolish)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = Tints.Hairline))
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.md),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
+                            Text("润色参考最近对话", style = PiType.callout, maxLines = 1)
+                            Text(
+                                "只发送最近几条消息的片段、当前草稿和会话目录；关闭后仍润色，但不带上下文。",
+                                style = PiType.caption,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = voicePolishContext && voicePolish,
+                            enabled = voicePolish,
+                            onCheckedChange = settingsPrefs::setVoicePolishContext,
+                        )
+                    }
+                    Text(
+                        "识别文本和可选上下文会发送给已配置的润色模型服务（DashScope / Anthropic API / OpenAI Codex 订阅）；录音本身仍不写入本机或服务器。",
+                        modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                        style = PiType.caption,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             item { SectionLabel("新会话默认") }
             item { SessionDefaultsCard(settingsPrefs) }
+            item { SectionLabel("模型与服务商") }
+            item {
+                GroupedCard {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.md),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        Text("服务商、API Key 与自定义模型", style = PiType.callout, maxLines = 1)
+                        Text(
+                            "在 App 内添加 OpenAI、Anthropic、DashScope、OpenRouter、OpenCode Go、DeepSeek、MiniMax、Gemini、Kimi、GLM 或自定义模型。Key 只写入 Dashboard 主机；订阅登录仍由 pi 管理。",
+                            style = PiType.caption,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            onClick = { showModelProviders = true },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("打开模型与服务商") }
+                    }
+                }
+            }
             item { SectionLabel("本地缓存") }
             item { CacheCard(settingsPrefs, cache) }
             item { SectionLabel("服务器") }

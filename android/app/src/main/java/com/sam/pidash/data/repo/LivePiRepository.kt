@@ -52,6 +52,13 @@ class LivePiRepository(
     private val _organization = MutableStateFlow<Map<String, LiveOrganization>>(emptyMap())
     val organization: StateFlow<Map<String, LiveOrganization>> = _organization
     @Volatile private var foreground = false
+    /**
+     * While the UI is in the background, keep the live socket open only while a turn is
+     * running or a request is pending. This is what lets the notification watcher see
+     * "running -> idle" and post a completion alert; idle sockets are closed immediately.
+     */
+    @Volatile private var backgroundWatch = false
+    private var backgroundStopJob: Job? = null
     @Volatile private var focused: SessionKey? = null
     private val rows = MutableStateFlow<Map<String, List<LiveSummary>>>(emptyMap())
     private val metadata = MutableStateFlow<Map<String, Map<String, LiveMeta>>>(emptyMap())
@@ -280,7 +287,9 @@ class LivePiRepository(
 
     fun close() {
         foreground = false
+        backgroundWatch = false
         synchronized(lock) {
+            backgroundStopJob?.cancel(); backgroundStopJob = null
             jobs.values.forEach { it.cancel() }; jobs.clear()
             cacheWrites.values.forEach { it.cancel() }; cacheWrites.clear()
             clients.values.forEach { it.close() }; clients.clear()
@@ -291,19 +300,61 @@ class LivePiRepository(
     fun setForeground(value: Boolean) {
         foreground = value
         synchronized(lock) {
-            if (value) clients.keys.forEach(::startLoop)
-            else {
-                jobs.values.forEach { it.cancel() }; jobs.clear()
+            if (value) {
+                backgroundWatch = false
+                backgroundStopJob?.cancel(); backgroundStopJob = null
+                clients.keys.forEach(::startLoop)
+            } else {
                 releaseOwned()
-                _states.update { states -> states.mapValues { (_, old) -> old.copy(connected = false) } }
+                // A backgrounded app must still be able to notice that its current turn
+                // finished; otherwise the completion notification can never be posted.
+                backgroundWatch = hasActiveLiveWork()
+                if (backgroundWatch) scheduleBackgroundStopLocked()
+                else stopLoopsLocked()
             }
         }
     }
+
+    /**
+     * Called by the alert watcher after it has inspected a snapshot. The short delay
+     * gives the notifier time to post before the socket is closed.
+     */
+    fun stopBackgroundWatchIfIdle() {
+        synchronized(lock) {
+            backgroundStopJob = null
+            if (foreground || !backgroundWatch || hasActiveLiveWork()) return
+            backgroundWatch = false
+            stopLoopsLocked()
+        }
+    }
+
+    private fun hasActiveLiveWork(): Boolean {
+        val details = _details.value.values
+        return shouldKeepLiveWatch(
+            summaries = rows.value.values.flatten() + details.map { it.summary },
+            pending = details.flatMap { it.pendingUi },
+        )
+    }
+
+    private fun scheduleBackgroundStopLocked() {
+        if (foreground || !backgroundWatch || backgroundStopJob?.isActive == true) return
+        backgroundStopJob = scope.launch {
+            delay(3_000)
+            stopBackgroundWatchIfIdle()
+        }
+    }
+
+    private fun stopLoopsLocked() {
+        jobs.values.forEach { it.cancel() }
+        jobs.clear()
+        _states.update { states -> states.mapValues { (_, old) -> old.copy(connected = false) } }
+    }
+
     private fun startLoop(id: String) {
         if (jobs[id]?.isActive == true) return
         jobs[id] = scope.launch {
             var backoff = 1000L
-            while (isActive && foreground) {
+            while (isActive && (foreground || backgroundWatch)) {
                 val api = client(id)
                 if (!api.authorized) {
                     rows.update { it - id }
@@ -403,6 +454,7 @@ class LivePiRepository(
                 removeCachedSession(key)
             }
         }
+        if (!foreground && backgroundWatch) scheduleBackgroundStopLocked()
     }
     private fun updateSummary(id: String, summary: LiveSummary) {
         val key = SessionKey(id, summary.processInstanceId)
@@ -445,6 +497,7 @@ class LivePiRepository(
             current == null || (cachedSession != null && current.sessionId != cachedSession)
         }.forEach(::removeCachedSession)
         _states.update { it + (id to LiveBackendState(connected = true)) }
+        if (!foreground && backgroundWatch) scheduleBackgroundStopLocked()
         _leases.value.filterKeys { it.backendId == id }.forEach { (key, lease) ->
             val live = list.find { it.processInstanceId == key.slotKey }
             if (live == null || live.claim.state != "claimed" || live.claim.leaseId != lease.leaseId) _leases.update { it - key }
@@ -519,6 +572,10 @@ class LivePiRepository(
     }
     /** Voice input availability for one backend; a missing key is a normal false, not a page error. */
     suspend fun asrConfig(backendId: String): Result<AsrConfig> = result { client(backendId).asrConfig() }
+
+    /** Optional post-ASR cleanup; callers must fall back to the raw transcript on failure. */
+    suspend fun polishVoice(backendId: String, text: String, context: VoicePolishContext?): Result<VoicePolishResult> =
+        result { client(backendId).polishVoice(text, context) }
 
     /** Audio/text frames for one voice utterance; the caller owns the socket lifetime. */
     fun openAsrSocket(backendId: String, listener: WebSocketListener): WebSocket =
@@ -650,6 +707,19 @@ class LivePiRepository(
     }
     /** Read-only preview of a file the transcript already references. */
     suspend fun readFile(id: String, path: String): Result<String> = result { client(id).readTextFile(path) }
+    /** Raw PDF bytes for the in-app page renderer. */
+    suspend fun readFileBytes(id: String, path: String): Result<ByteArray> = result { client(id).readBinaryFile(path) }
+    /** Read/write model provider metadata on the Dashboard host. */
+    suspend fun modelProviders(id: String): Result<List<ModelProvider>> = result { client(id).modelProviders() }
+
+    suspend fun saveModelProvider(id: String, providerId: String, request: ModelProviderRequest): Result<ModelProviderSaveResult> =
+        result { client(id).saveModelProvider(providerId, request) }
+
+    /** Skills for the session cwd; read-only and safe without a lease. */
+    suspend fun skills(id: String, cwd: String?): Result<List<LiveSkill>> = result { client(id).skills(cwd) }
+    /** Upload phone-side Word documents to the host; the prompt then references their paths. */
+    suspend fun uploadFiles(id: String, files: List<FileAttachments.UploadRequest>): Result<List<String>> =
+        result { client(id).uploadFiles(files) }
     suspend fun candidates(id: String): Result<List<LiveRepoCandidate>> = result { client(id).candidates() }
     suspend fun startOptions(id: String): Result<LiveStartOptions> = result { client(id).startOptions() }
     suspend fun start(id: String, cwd: String, title: String = "", model: String = "", thinkingLevel: String = ""): Result<SessionKey?> {
@@ -779,6 +849,21 @@ class LivePiRepository(
         require(summary?.canShutdown == true) { "此会话暂不支持安全关闭，请检查连接状态和 Pi 扩展版本" }
         buildJsonObject { put("type", "shutdown") }
     }.also { if (it.isSuccess) _leases.update { map -> map - key } }
+
+    /**
+     * `/clear` is a registered extension command, not Pi's built-in editor command.
+     * Only send it when the bridge advertises `session_clear`; otherwise the model
+     * would receive a literal `/clear` prompt and that turn would clear nothing.
+     */
+    suspend fun clearSession(key: SessionKey): Result<Unit> = shared(key) {
+        val summary = _details.value[key]?.summary ?: sessions.value.firstOrNull { it.key == key }?.summary
+        require(summary?.canClear == true) { "此会话没有可用的清空命令，请先重载扩展并检查配置" }
+        buildJsonObject {
+            put("type", "input")
+            put("text", "/clear")
+            put("channel", "mobile")
+        }
+    }
 
     suspend fun patchMeta(key: SessionKey, tags: List<String>? = null, pinned: Boolean? = null, emoji: String? = null, color: String? = null): Result<Unit> = mutation(key) {
         client(key.backendId).patchMeta(key.slotKey, tags, pinned, emoji, color); reconcile(key.backendId)

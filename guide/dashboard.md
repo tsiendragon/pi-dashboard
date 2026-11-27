@@ -170,15 +170,17 @@ Cookie 状态文件使用 0600 串行原子写，防止并发旧写恢复已注�
 xml/html、css/markdown；`text`/`log` 等纯文本块保持不着色，未知语言只做通用分词。配色按明暗主题固定，
 超过 20 000 字符或 600 行的块跳过高亮以避免卡顿。这与 highlight.js 不是同一实现，个别语言细节可能不同。
 
-**后台会话提醒**（3.8 起，默认关闭）：在「管理机器」页底部打开「后台会话提醒」，Android 13+ 会先弹出说明、
-再请求 `POST_NOTIFICATIONS`；用户拒绝后可点「打开设置」跳到系统通知设置页，App 不会重复弹权限框。
-同一会话只保留一条通知：后到的「待你回答」会替换先前的「回复结束」，并按通知组归并；点通知直接进入该会话，
-进入会话（无论从通知还是列表）也会清掉它尚未查看的提醒。只有两件事会通知：**一轮回复结束**（running → idle）与**Agent 等待你回答**
-（pending UI 数量增加）。通知正文只有会话名与一句说明，**不含消息正文、命令或路径**——锁屏不是可信面。
-同一会话同一类事件 30 秒内只发一次。
+**后台会话提醒**（3.8 起，默认关闭；5.61 修复后台连接被提前关闭）：在「管理机器」页底部打开「后台会话提醒」，
+Android 13+ 会先弹出说明、再请求 `POST_NOTIFICATIONS`；用户拒绝后可点「打开设置」跳到系统通知设置页，App 不会重复弹权限框。
+同一会话只保留一条通知：后到的「待你回答」会替换先前的「回复结束」，并按通知组归并；点通知正文或「查看回复 / 打开会话」
+直接进入该会话，进入会话（无论从通知还是列表）也会清掉它尚未查看的提醒。只有两件事会通知：**一轮回复结束**
+（running → idle，包括用户中止）与**Agent 等待你回答**（pending UI 数量增加）。通知正文只有会话名与一句说明，
+**不含消息正文、命令或路径**——锁屏不是可信面。同一会话同一类事件 30 秒内只发一次。
 
-限制（有意为之）：**没有前台服务**，所以提醒只在 App 进程仍存活且已退到后台时出现；进程被系统回收后
-不再提醒，下次打开 App 也不会补发历史提醒。这样既不需要长连、也不额外申请 `FOREGROUND_SERVICE` 权限。
+后台提醒需要 App 在后台仍能看到回合结束：当会话正在运行或等待处理时，退到后台后会保留该 Live 连接；
+回合结束、停止或开始等待回答时发通知，所有会话空闲后约 3 秒断开，避免长期挂连。限制（有意为之）：
+**没有前台服务**，所以提醒只在 App 进程仍存活、系统未冻结网络时出现；进程被系统回收后不再提醒，
+下次打开 App 也不会补发历史提醒。这样不额外申请 `FOREGROUND_SERVICE` 权限，也不承诺进程被杀后的送达。
 
 **后台命令**（3.7 起）：会话菜单「后台命令…」读取 `live_feature_snapshot`（feature 为
 `background-commands`，取最新一次快照）列出任务：标题、状态、耗时、pid、命令、exit 码/原因、错误，
@@ -194,7 +196,7 @@ Live 协议只放行 `background`，取消请在网页端或扩展里做。
 网页 Live Pi 右侧栏在会话发布过该 feature 后才出现「Proof jobs」按钮，角标为排队+运行中数量；Android 会话页顶部
 工作状态下多一行「证明任务 N 个运行中 · M 个排队 · 共 K 个」，点开为只读列表（状态、标签、id、排队/运行/总用时）。
 两端都**不发任何命令**：结果在会话内用 `proof_jobs` 取回。无效条目（缺 id、重复 id）丢弃，未知状态显示为「未知」。
-iOS App 以 WebView 加载网页，随网页端一起生效。网页端需用户执行 `./run.sh` 构建前端后生效；Android 随下一个发布版本生效。
+iOS App 以 WebView 加载网页，随网页端一起生效。网页端需用户执行 `./run.sh` 构建前端后生效；Android 5.58（build 89）起显示。
 
 **目标（只读）**（3.6 起）：会话菜单「目标…」展示 `goal-state` 锚点：objective、状态
 （进行中/已暂停/已完成/未标注）、工作项进度、阻塞项（种类·归属·原因）、最近进展，以及两种过期提示——
@@ -267,6 +269,8 @@ Android 5.54 在 Live 会话输入框上方显示 Agent 当前正在做什么：
 Android 5.53 把活动视图里的「执行步骤」改为默认折叠：卡片只保留步骤标题、步数、失败/执行中状态和「展开」，打开会话或新的活动时不再先铺开整段工具调用；点标题即可展开，再点收起，展开状态在当前卡片内保留。默认折叠也适用于运行中的活动，正在执行和失败的数量仍在标题上可见。完整视图的执行记录逻辑不变。仅 Android 展示改动，覆盖安装即可，无需更新后端或重载扩展。
 
 Android 5.52 在「机器 / Dashboard」列表里显示每台机器的负载：CPU 使用率、内存使用率与已用/总量、1 分钟系统负载和核数；每 20 秒自动刷新，也可用右上角刷新按钮手动更新。内存达到 85%、CPU 达到 90% 或单核负载达到 1.5 时数字标红，并提示先清理或暂停不用的会话。后端新增只读的 `GET /api/system/load`：CPU 做 100 ms 短采样，内存优先读 Linux `MemAvailable`，不执行 `df`/`ps`；接口不返回主机名、IP 或路径。旧版 Dashboard 没有该接口时，App 会显示「版本可能过旧」而不是把旧数据冒充成实时负载。此功能需要更新后端并重启 Dashboard（由你执行 `./run.sh`），再覆盖安装 Android；无新配置、环境变量或凭据。
+
+Android 5.62（build 93）扩展同一接口：新增根文件系统占用（Node `statfs`，不再执行 `df`）和可选 GPU 指标（Linux DRM sysfs 读取 AMD/Intel 的利用率与显存；没有 sysfs 计数时用固定参数 `nvidia-smi` 查询 NVIDIA，1.5 s 超时；其他平台/驱动返回 `null`，不伪造 0）。机器卡显示 GPU 利用率、显存已用/总量、磁盘百分比与已用/总量；无 GPU 或旧后端时只隐藏对应项。大字号下资源卡自动改为单列，避免两列数值被挤成多行；进度条去掉 Material 默认端点圆点。GPU、显存或磁盘达到 90% 时标红并给出提示。后端字段缺失时新版 App 仍能读 CPU/内存；新版后端需用户重启 Dashboard 后生效，App 覆盖安装即可。
 
 Android 5.51 与 Web 端一起给目标面板加了**暂停 / 恢复 / 清理目标**。目标进行中时可点「暂停目标」，暂停后按钮变成「恢复目标」；「清理目标」会先弹出二次确认，确认后发送 `/goal clear --yes`，移除当前目标、工作项和阻塞项，但保留历史对话。三项都走共享输入命令，不需要也不抢占控制权；扩展会在当前回合结束后执行，因此提示写「已请求」而不是立即宣称成功。缓存视图或重连中不显示这些写操作。Web 端需要重新构建前端（`./run.sh`）后刷新；Android 覆盖安装即可，无后端改动。
 
@@ -454,7 +458,43 @@ Android 5.56（build 87）同时显示当前会话的 Schedule：有排程时显
 
 Android 5.57（build 88）在 Live Pi 输入框加入 Qwen 实时语音输入。首次点击会申请麦克风权限；录音以 16 kHz 单声道 PCM 流经 Dashboard 的 `/api/asr/realtime` 到 DashScope，默认自动识别中英混杂，不强制指定语言。识别中的文字显示为输入框提示，完成的段落追加到草稿，不会覆盖已有文字；点停止后才进入「整理文字」状态，发送按钮在语音结束前保持禁用。音频只在内存中停留，停止、切后台或离开会话时释放，不写入会话记录或本机缓存。只有服务端 `/api/asr/config` 报告可用（已配置 `DASHSCOPE_API_KEY`）时才显示麦克风按钮；没有后端或扩展改动，旧服务不显示该按钮，覆盖安装即可。
 
-Android 5.57（build 88）的 Live Pi 活动视图中，展开「执行步骤」并点击一行即可查看命令、参数、状态和输出；可分别复制，无需切换到完整记录。
+Android 5.58（build 89）在 Live Pi 顶部工作状态中显示 PiMatrix 证明任务：有运行中或排队任务时显示数量和总数，点开为只读列表（状态、标签、id、排队/运行/总用时）。它只消费会话发布的 `proof-jobs` 快照，不发送命令；结果仍在会话内用 `proof_jobs` 取回。只有运行时已更新到提供该快照的 `pi-matrix` / `pi-tsien-extension` 才会出现，断线或缓存视图不把旧快照当作实时状态。仅改 Android App，覆盖安装即可；旧运行时不会显示。
+
+Android 5.59（build 90）在 Live Pi 会话菜单和会话列表操作表中加入「清空会话（保留旧记录）」。它发送扩展注册的 `/clear`，切换到新的空会话；旧对话文件保留，不关闭 Pi 进程，也不删除服务器记录。只有摘要的 `capabilities` 含 `session_clear` 时菜单项才可用；扩展未加载或版本过旧时禁用，避免把 `/clear` 当普通提示词发给模型。会话正在执行时会等这一轮结束后再切换。活动视图中的执行步骤和思考过程改为固定高度（约 10 行）的内部滚动窗口：步骤点击后在弹窗查看完整命令、其他参数和输出，思考按片段一行一条，点击查看完整内容。模型隐藏推理正文但保留空 thinking 块时，每个空块显示一个 🤔；没有 thinking 事件则不补。完整记录页仍保持原有内联展开。只改 Android App，服务器已有 `session_clear` 能力时覆盖安装即可；旧扩展需更新并 `/reload`，不需要重启 Dashboard。
+
+Android 5.76（build 107）修复模型与服务商编辑订阅型 Provider 时的 API 类型默认值：从列表直接打开 `openai-codex` 等 auth-only Provider 时，会自动带入预设的 API 类型和 Base URL，而不是默认成 OpenAI Chat Completions；错误的类型可能让 Codex 的 SSE/JSON 被当成正文显示。已有错误配置需要重新打开该 Provider 保存一次，并新建或重启 Pi 会话。API Key/自定义模型功能仍按 5.75 的范围；订阅 OAuth 登录仍不在 App 内完成。
+
+Android 5.75（build 106）在 App 的「设置 → 模型与服务商」加入服务商与自定义模型管理。内置 OpenAI、Anthropic、DashScope、OpenRouter、OpenCode Go、DeepSeek、MiniMax、Gemini、Kimi、GLM、OpenAI Codex（订阅）和自定义 OpenAI 兼容预设；可填写 Base URL、API 类型、API Key、模型 ID/名称/上下文/最大输出/思考/图片能力。API Key 只写入 Dashboard 主机的 `models.json`（0600），读取接口只返回是否已配置和来源，不回显密钥；保存会备份并原子写入，同时把新模型加入非空的模型允许列表。订阅/OAuth 登录仍由 pi 管理，本页只显示状态，不在 App 保存订阅令牌；Claude 消费级订阅仍不能当作 Anthropic API。保存后需新建或重启 Pi 会话才会加载新模型。
+
+Android 5.74（build 105）移除 OpenCode Go 语音润色 fallback。主模型仍为 DeepSeek V4.1 Flash（thinking high）；Claude Haiku 5.5（thinking medium）仅在配置 `ANTHROPIC_API_KEY` 时启用，Claude 消费级订阅不能直接当 Anthropic API 使用；GPT-6 Luna（thinking medium）使用 pi 现有的 OpenAI Codex 订阅登录（`auth.json` 的 `openai-codex`）。模型按顺序尝试，缺少凭据的 fallback 会跳过，全部失败或超时保留原始识别。仍然只发送最近 3 条用户/助手正文、当前草稿、会话标题和 cwd；需要更新并重启 Dashboard 后生效。
+
+Android 5.73（build 104）把语音润色主模型切换为 DeepSeek V4.1 Flash，thinking high；失败时按 Claude Haiku 5.5（thinking medium）→ GPT-6 Luna（thinking medium）依次 fallback。主模型走现有 DashScope key，两个 fallback 使用 `OPENCODE_API_KEY` 或 pi 的 `auth.json` 中 `opencode-go` 凭据。每次润色仍然只带最近 3 条用户/助手正文、当前草稿、会话标题和 cwd，最多等待约 35 秒；三路都失败时保留原始识别。需要更新并重启 Dashboard 后生效，设置页仍可关闭润色或关闭上下文。
+
+Android 5.72（build 103）在语音识别结束后加入可选的小模型润色：最终转写会附带少量最近对话、当前草稿、会话标题和 cwd，交给 `POST /api/asr/polish` 修正同音字、标点和断句，再追加到输入框。只发送简短上下文，不发送录音、工具输出或完整历史；设置页可关闭润色或关闭上下文，润色失败、超时或旧后端不支持时自动保留原始识别。润色使用 `DASHSCOPE_API_KEY` 和可配置的 `DASHSCOPE_ASR_POLISH_MODEL`（默认 `qwen3.8-flash`），需要更新并重启 Dashboard 后生效。
+
+Android 5.71（build 102）在 Live 输入框左侧的「＋」菜单加入「技能…（筛选并插入）」：打开后可按技能名或描述筛选服务器返回的技能，点选技能会把 `/skill:<name> ` 插到草稿开头，已有草稿保留在后面，无需手动输入命令。技能列表通过 `GET /api/skills?cwd=<会话目录>` 读取；带 cwd 时使用 pi 的技能加载器，包含项目 `.pi/skills`/`.agents/skills` 和全局技能，旧后端仍会退回全局列表。列表有加载、空、筛选无结果和错误重试状态；只读查询，不申请控制权，也不会自动发送。更新并重启 Dashboard 后覆盖安装 APK；若只安装 APK，只会显示旧后端提供的全局技能。
+
+Android 5.70（build 101）让 Live 记录里的本地 PDF/Markdown 路径可以直接在 App 内打开。点击正文里的路径时，App 会先把相对路径按会话 `cwd` 补全，也接受 `file://`、`sandbox:`、URL 编码和 `文件.md:行号` 形式；Markdown 继续用原生渲染，PDF 则通过 `GET /api/file-read?raw=1` 取原始字节，在 App 内用 `PdfRenderer` 逐页滚动显示，不跳转外部 PDF 阅读器。PDF 原始读取上限 32 MB，只允许 `.pdf`，避免把任意二进制文件通过预览接口暴露；服务器没有该参数时会提示更新并重启，而不是把二进制按文本解析。仍只支持本地文件；HTTP/HTTPS 链接仍按原规则交给浏览器。更新并重启 Dashboard 后再覆盖安装 App 才能预览 PDF，不需要 `/reload`。
+
+Android 5.69（build 100）在 Live 会话列表的每一行显示该会话工作目录对应的 Git 仓库远程 URL。服务端在会话快照时读取 `git config` 的 `origin`（没有 origin 时取第一个 remote），30 秒缓存，并把 HTTPS URL 里的用户名、密码和 token 类查询参数去掉后再发给客户端；SSH/SCP 形式保持不变，非 Git 目录或没有 remote 的会话不显示这一行。Web 侧同样显示，会话操作表还提供“复制仓库远程 URL”。这是服务端新增字段，必须更新并重启 Dashboard 后 APK 才能看到；覆盖安装 App 即可，不需要 `/reload`。
+
+Android 5.68（build 99）修复文字选择高亮几乎看不见：此前依赖 MaterialTheme 的默认选区色，选中 Markdown 正文时可能只剩蓝色手柄、文字背景几乎不变。现在主题显式设置 `LocalTextSelectionColors`，选区背景使用主题主色的 45% 半透明底、手柄同主色，浅色和深色页面都适用；只改变选区绘制，不改文字颜色、链接短按、代码块或复制行为。覆盖安装即可。
+
+Android 5.67（build 98）合并远端更新：前台有阻塞的扩展请求时自动打开对应请求弹窗，同时保留输入框上方的审批卡片作为兜底；请求的显式回答仍由你完成，不会自动批准，sudo 继续走独立安全对话框。执行步骤弹窗补齐“执行状态”行，并可分别复制命令、参数和输出。远端同时加入 Web/后端的目标里程碑与当前动作分层视图；Android 目标弹窗本次仍按平铺清单展示，尚未接入分层视图。仅 Android 的部分覆盖安装即可；远端 Dashboard 的 goal/frontend 改动需按你的部署流程更新并重启后生效。
+
+Android 5.66（build 97）支持在 Live 输入框附件菜单选择 Word 文档（`.doc`、`.docx`、`.docm`、`.dotx`）。手机不能像 Web 一样直接把本机路径交给 Agent，因此 App 先通过现有 `POST /api/upload-files` 把 Word 原文件上传到 Dashboard 主机的临时上传目录，再在消息里发送返回的绝对路径；发送前显示“已上传”附件条，可单独移除。单文件上限 10 MB，最多与文本附件合计 3 个。Word 原文件保留在服务器临时目录，Agent 需用文件工具读取；不会把 Word 二进制直接塞进消息。仅改 Android App，覆盖安装即可，不需要重启 Dashboard（服务器缺少 `/api/upload-files` 时需更新后端）。
+
+Android 5.65（build 96）在会话详情右上角菜单加入“复制会话路径”，在会话列表长按会话的底部操作表也加入同一项；优先复制服务器给出的规范路径（canonical cwd），没有时退回 `cwd`。复制只写系统剪贴板并显示“已复制”，不读取剪贴板、不落盘、不需要控制权。仅改 Android App，覆盖安装即可。
+
+Android 5.64（build 95）为子 Agent / 工作流和后台命令补了“旧会话兜底”：当运行中的扩展没有发布 `subagent-workflow` / `background-commands` 快照时，App 从会话里的 `subagent_start`、`subagent_results`、`subagent_workflow` 和 `background_command_*` 工具结果重建活动状态，因此老会话不必先重载扩展也能看到正在执行的工作。已发布的快照仍然优先，避免把历史工具结果当成实时状态；兜底只显示工具明确报告的状态。会话菜单新增“子 Agent / 工作流…”入口，即使当前没有运行中的任务也能打开只读记录；扩展完全没有提供数据时会显示“扩展未提供”。状态行仍只在当前会话顶部显示，不会出现在会话列表。仅改 Android App，覆盖安装即可；扩展更新后仍建议 `/reload`。
+
+Android 5.63（build 94）在 Live 顶部工作状态补上 Workbench 的子 Agent / 工作流：读取扩展发布的 `subagent-workflow` 快照，显示运行中、待处理、失败或暂停的数量。主 Agent 空闲但仍有子任务时，状态行仍会呼吸并明确写出，不再看起来像完全空闲；点击这一行打开只读明细，包含普通子 Agent、Workflow 阶段/任务进度和状态。Workflow 子会话不会重复算进普通子 Agent 数量。只读，不在手机启动、重试、暂停或审批；没有该快照的旧扩展不显示这一行。仅改 Android App，覆盖安装即可；旧扩展需更新并 `/reload`，不需要重启 Dashboard。
+
+Android 5.62（build 93）在机器负载中加入 GPU 利用率和显存，以及磁盘占用；同时修正两列统计在大字号下的截断和进度条端点瑕疵。后端 `/api/system/load` 新增 `gpu`、`disk` 字段：磁盘用 `statfs` 读取根文件系统，不调用 `df`；GPU 优先读 Linux DRM sysfs（AMD/Intel），否则以固定参数 `nvidia-smi` 查询 NVIDIA（1.5 秒超时），不可用时返回 `null`。App 只在有数据时显示 GPU/显存/磁盘，磁盘、显存或 GPU 达到 90% 标红；大字号自动改为单列。需要更新后端并由你重启 Dashboard 才能返回新字段，App 覆盖安装即可；无新配置或环境变量。
+
+Android 5.61（build 92）修复后台完成提醒：此前 App 一退到后台就主动断开 Live 连接，通知 watcher 看不到 `running → idle`，因此经常收不到完成通知。现在只要当前仍有运行中的回合或待处理请求，后台会保留 Live 连接，收到结束/停止后发通知，空闲约 3 秒再断开；提醒改为观察会话列表，不只看当前打开的对话。通知正文增加「点按查看回复」，完成通知提供「查看回复」动作，其他无法在通知栏直接回答的请求提供「打开会话」；点击通知或动作会进入对应会话，`singleTop` 保证已有 App 任务复用并正确接收深链。通知默认仍为关闭，需在设置中开启；仍无前台服务，进程被系统回收后不会补发。仅改 Android App，覆盖安装即可。
+
+Android 5.60（build 91）把代码字体统一为随 App 打包的 JetBrains Mono Regular，避免不同厂商系统 `monospace` 的差异，并关闭编程连字；中文仍由系统字体回退。执行步骤和思考窗口缩短行距、去掉额外垂直内边距，固定高度不变但能看到约 10 行；步骤和思考行使用交替底色，失败/运行中使用状态底色，空思考的 🤔 行更矮。字体使用 SIL Open Font License，许可证随 App 打包。仅改 Android App，覆盖安装即可。
 
 ### Android GitHub 发布（每个新可安装版本）
 

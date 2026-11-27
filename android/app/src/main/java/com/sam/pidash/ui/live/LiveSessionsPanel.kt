@@ -9,6 +9,7 @@ import com.sam.pidash.ui.common.MetaLine
 import com.sam.pidash.ui.common.MetaAction
 import com.sam.pidash.ui.common.StatusDot
 import com.sam.pidash.ui.common.PulsingDot
+import com.sam.pidash.ui.common.rememberCopyText
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import com.sam.pidash.ui.theme.PiType
@@ -22,7 +23,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
@@ -295,6 +298,20 @@ fun LiveSessionsPanel(repo: PiDashRepository, backendId: String, onOpen: (Sessio
                                         repo.live.reload(row.key).fold(
                                             onSuccess = { notice = "已重载扩展：${row.summary.title}" },
                                             onFailure = { notice = "重载扩展失败：${it.message}" },
+                                        )
+                                        actionBusyKey = null
+                                    }
+                                },
+                                onClear = {
+                                    actionBusyKey = row.key; notice = null
+                                    scope.launch {
+                                        repo.live.clearSession(row.key).fold(
+                                            onSuccess = {
+                                                notice = if (row.summary.status == "idle")
+                                                    "已请求清空「${row.summary.title}」；新会话就绪后会自动切换"
+                                                else "已请求清空「${row.summary.title}」；当前回合结束后会自动切换"
+                                            },
+                                            onFailure = { notice = "清空失败：${it.message ?: "请刷新后重试"}" },
                                         )
                                         actionBusyKey = null
                                     }
@@ -616,8 +633,8 @@ fun NewLiveSessionDialog(
 
 /**
  * One row inside a grouped card: order number, emoji avatar, title, mono cwd and tags.
- * Secondary actions live behind a trailing ⋯ menu (and long press) so a row stays two to
- * three text lines tall; sorting mode swaps the menu for ↑ ↓ arrows.
+ * Secondary actions live behind a trailing ⋯ menu (and long press) so a row stays a few
+ * text lines tall; sorting mode swaps the menu for ↑ ↓ arrows.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -636,6 +653,7 @@ private fun SessionRow(
     onTogglePin: () -> Unit,
     onReload: () -> Unit,
     onRestart: () -> Unit,
+    onClear: () -> Unit,
     onShutdown: () -> Unit,
     onEditAppearance: () -> Unit,
     onGroup: () -> Unit,
@@ -644,6 +662,7 @@ private fun SessionRow(
     val subagent = row.summary.role == "subagent" || row.summary.parentSessionId != null
     val accentColor = parseHexColor(row.meta.color) ?: MaterialTheme.colorScheme.primary
     val emojiText = row.meta.emoji.takeIf { it.isNotBlank() } ?: if (subagent) "🤖" else "💬"
+    val remoteUrl = row.summary.git?.remoteUrl?.trim().orEmpty()
     var actions by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
 
@@ -709,6 +728,15 @@ private fun SessionRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (remoteUrl.isNotEmpty()) {
+                Text(
+                    remoteUrl,
+                    style = PiType.monoMicro,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             MetaLine(
                 listOfNotNull(
                     row.summary.claim.state.takeIf { it == "claimed" }?.let { "已接管" },
@@ -747,6 +775,7 @@ private fun SessionRow(
                 onGroup = onGroup,
                 onPin = onTogglePin,
                 onMoveTop = onMoveTop,
+                onClear = onClear,
                 onShutdown = onShutdown,
             )
         }
@@ -771,9 +800,13 @@ private fun SessionActionsSheet(
     onGroup: () -> Unit,
     onPin: () -> Unit,
     onMoveTop: () -> Unit,
+    onClear: () -> Unit,
     onShutdown: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val copyText = rememberCopyText()
+    val sessionPath = row.summary.canonicalCwd?.takeIf { it.isNotBlank() } ?: row.summary.cwd
+    val remoteUrl = row.summary.git?.remoteUrl?.trim().orEmpty()
     Column(Modifier.fillMaxWidth().padding(bottom = Spacing.lg)) {
         Column(Modifier.padding(horizontal = Spacing.lg)) {
             Text(
@@ -796,6 +829,12 @@ private fun SessionActionsSheet(
         SheetAction(Icons.Filled.PlayArrow, "重启 Pi 进程", enabled = !busy && !reconnecting) { onDismiss(); onRestart() }
         HorizontalDivider(Modifier.padding(vertical = Spacing.xs), color = scheme.outline.copy(alpha = Tints.Hairline))
         SheetAction(Icons.Filled.Edit, "改名 / 装扮", enabled = !busy) { onDismiss(); onRename() }
+        SheetAction(Icons.Filled.Share, "复制会话路径", enabled = sessionPath.isNotBlank()) {
+            onDismiss(); copyText(sessionPath)
+        }
+        SheetAction(Icons.Filled.Share, "复制仓库远程 URL", enabled = remoteUrl.isNotEmpty()) {
+            onDismiss(); copyText(remoteUrl)
+        }
         SheetAction(Icons.AutoMirrored.Filled.List, "移动到分组", enabled = groupEnabled && !busy) { onDismiss(); onGroup() }
         if (sortingMode) {
             SheetAction(
@@ -809,6 +848,11 @@ private fun SessionActionsSheet(
                 enabled = !busy,
             ) { onDismiss(); onPin() }
         }
+        SheetAction(
+            Icons.Filled.Clear,
+            if (row.summary.canClear) "清空会话（保留旧记录）" else "清空会话（扩展不支持）",
+            enabled = !busy && row.summary.canClear,
+        ) { onDismiss(); onClear() }
         HorizontalDivider(Modifier.padding(vertical = Spacing.xs), color = scheme.outline.copy(alpha = Tints.Hairline))
         SheetAction(
             Icons.Filled.Close,

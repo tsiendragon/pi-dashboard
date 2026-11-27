@@ -550,11 +550,35 @@ Get available models (cached for 5 minutes). Queries a running pi process via RP
 
 ---
 
+### Providers & models
+
+#### `GET /api/model-config/providers`
+
+Lists providers from `<agent dir>/models.json`, their model definitions, whether a key/auth is configured, and never returns the key itself. Providers that exist only in pi's `auth.json` are shown read-only with `piAuth: true`.
+
+#### `PUT /api/model-config/providers/:id`
+
+Create or update one provider and its model list. Requires Live browser auth. API Key is optional on update; leaving it blank preserves the existing key. Writes are backed up and atomic; new model names are appended to a non-empty `enabledModels` allowlist. Response: `{ provider, allowlistChanged, requiresSessionRestart }`.
+
+**Body:**
+```json
+{
+  "api": "openai-completions",
+  "baseUrl": "https://api.example.com/v1",
+  "apiKey": "sk-…",
+  "models": [{ "id": "my-model", "name": "My Model", "contextWindow": 32000, "maxTokens": 4096, "reasoning": true, "input": ["text", "image"] }]
+}
+```
+
+Credentials written by this route live in `models.json` (mode 0600); subscription/OAuth credentials are never edited here.
+
 ### Skills
 
 #### `GET /api/skills`
 
-List installed pi skills from `~/.pi/agent/skills/`.
+List installed pi skills. Without `cwd` this reads only `~/.pi/agent/skills/`; with `?cwd=/absolute/project` it uses pi's loader to include project `.pi/skills` and `.agents/skills` as well.
+
+**Query params:** `cwd` — optional absolute working directory.
 
 **Response:**
 ```json
@@ -588,6 +612,25 @@ Write a file in a skill directory.
 ```json
 { "path": "SKILL.md", "content": "# My Skill\n..." }
 ```
+
+#### `POST /api/asr/polish`
+
+Optional post-ASR cleanup. The Android client sends a final transcript and a deliberately small context window; the server tries DeepSeek V4.1 Flash, then Claude Haiku 5.5 (when `ANTHROPIC_API_KEY` is configured), then GPT-6 Luna through the OpenAI Codex subscription login, and returns cleaned text. Requests with slash commands bypass the model. Secrets, audio, full history and tool output are not accepted.
+
+**Request body:**
+```json
+{
+  "text": "帮我 check 这个 a p i",
+  "context": {
+    "title": "修复登录",
+    "cwd": "/work/app",
+    "draft": "先看 README",
+    "recent": [{ "role": "user", "text": "登录在哪里？" }]
+  }
+}
+```
+
+**Response:** `{ "text": "帮我检查这个 API", "polished": true, "model": "deepseek-v4.1-flash-1017", "fallback": false }`
 
 **Response:** `{ "ok": true }`
 

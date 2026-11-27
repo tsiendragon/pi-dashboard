@@ -56,7 +56,7 @@ class LiveSessionClient(
         return source.readUtf8()
     }
 
-    private fun execute(request: Request, acceptCookie: Boolean = false): JsonElement {
+    private fun executeElement(request: Request, acceptCookie: Boolean = false): JsonElement {
         http.newCall(request).execute().use { response ->
             val text = responseText(response)
             val parsed = runCatching { pidashJson.parseToJsonElement(text) }.getOrNull()
@@ -73,7 +73,7 @@ class LiveSessionClient(
                     }
                 throw LiveApiException(response.code, code, message)
             }
-            if (parsed !is JsonObject) throw IOException("服务器未返回 Live JSON；可能仍是旧版后端")
+            if (parsed == null) throw IOException("服务器返回了无效 JSON；可能仍是旧版后端")
             if (acceptCookie) {
                 val cookie = response.headers.values("Set-Cookie").mapNotNull { Cookie.parse(request.url, it) }
                     .singleOrNull { it.name == "pi_live_session" && it.value.matches(Regex("[a-f0-9]{64}")) &&
@@ -85,11 +85,28 @@ class LiveSessionClient(
         }
     }
 
+    private fun execute(request: Request, acceptCookie: Boolean = false): JsonObject {
+        val parsed = executeElement(request, acceptCookie)
+        if (parsed !is JsonObject) throw IOException("服务器未返回 Live JSON；可能仍是旧版后端")
+        return parsed
+    }
+
+    private fun filePathValid(path: String): Boolean =
+        path.length <= 4096 && path.isNotBlank() && !path.contains('\u0000') &&
+            (path.startsWith('/') || path.startsWith("~/"))
+
     /** Plain-text file preview (`/api/file-read` answers text/plain, not JSON). */
     suspend fun readTextFile(path: String, limit: Int = 512 * 1024): String = withContext(Dispatchers.IO) {
-        require(path.startsWith('/') && !path.contains('\u0000') && path.length <= 4096) { "无效文件路径" }
+        require(filePathValid(path)) { "无效文件路径" }
         val query = java.net.URLEncoder.encode(path, "UTF-8")
         executeText(request("/api/file-read?path=" + query + "&tail=" + limit))
+    }
+
+    /** Raw bytes for the native PDF renderer; the server sends them only for `raw=1`. */
+    suspend fun readBinaryFile(path: String, maxBytes: Int = 32 * 1024 * 1024): ByteArray = withContext(Dispatchers.IO) {
+        require(filePathValid(path)) { "无效文件路径" }
+        val query = java.net.URLEncoder.encode(path, "UTF-8")
+        executeBytes(request("/api/file-read?raw=1&path=" + query), maxBytes)
     }
     private fun executeText(request: Request): String {
         http.newCall(request).execute().use { response ->
@@ -98,14 +115,71 @@ class LiveSessionClient(
                 when (response.code) {
                     404 -> "文件不存在或已被删除"
                     403 -> "服务器拒绝读取该文件"
+                    413 -> "文件过大，无法在 App 内预览"
                     else -> "读取文件失败：HTTP ${response.code}"
                 })
             return text
         }
     }
+    private fun executeBytes(request: Request, limit: Int): ByteArray {
+        http.newCall(request).execute().use { response ->
+            val body = response.body
+            val declared = body?.contentLength() ?: 0L
+            if (!response.isSuccessful) {
+                val text = responseText(response)
+                val code = runCatching { pidashJson.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                    ?: "file_read_failed"
+                throw LiveApiException(response.code, code, when (response.code) {
+                    404 -> "文件不存在或已被删除"
+                    403 -> "服务器拒绝读取该文件"
+                    413 -> "文件过大，无法在 App 内预览"
+                    else -> "读取文件失败：HTTP ${response.code}"
+                })
+            }
+            if (body == null) throw IOException("服务器没有返回文件内容")
+            if (declared > limit) throw IOException("文件过大，无法在 App 内预览")
+            val contentType = response.header("Content-Type").orEmpty()
+            if (contentType.startsWith("text/", ignoreCase = true) || contentType.contains("json", ignoreCase = true)) {
+                throw IOException("服务器没有返回 PDF 原始数据；请更新并重启 Dashboard")
+            }
+            val bytes = body.bytes()
+            if (bytes.size > limit) throw IOException("文件过大，无法在 App 内预览")
+            return bytes
+        }
+    }
 
     suspend fun get(path: String): JsonObject = withContext(Dispatchers.IO) {
         execute(request(path)).jsonObject
+    }
+
+    /** Skills available to this session's cwd; includes project skills when the server supports cwd. */
+    suspend fun skills(cwd: String?): List<LiveSkill> = withContext(Dispatchers.IO) {
+        val suffix = cwd?.trim()?.takeIf { it.isNotBlank() }?.let {
+            "?cwd=" + java.net.URLEncoder.encode(it, "UTF-8")
+        }.orEmpty()
+        val element = executeElement(request("/api/skills" + suffix))
+        pidashJson.decodeFromJsonElement(ListSerializer(LiveSkill.serializer()), element)
+    }
+
+    /** Upload whole documents to the Dashboard host; the returned paths go into the prompt. */
+    suspend fun uploadFiles(files: List<FileAttachments.UploadRequest>): List<String> = withContext(Dispatchers.IO) {
+        require(files.isNotEmpty()) { "没有待上传的文件" }
+        val body = buildJsonObject {
+            putJsonArray("files") {
+                files.forEach { file ->
+                    add(buildJsonObject {
+                        put("name", file.name)
+                        put("data", file.data)
+                    })
+                }
+            }
+        }
+        val result = post("/api/upload-files", body)
+        val paths = (result["paths"] as? JsonArray).orEmpty().mapNotNull { element ->
+            (element as? JsonPrimitive)?.contentOrNull?.takeIf { it.startsWith("/") }
+        }
+        if (paths.size != files.size) throw IOException("服务器未返回全部上传路径")
+        paths
     }
     suspend fun post(path: String, body: JsonElement = buildJsonObject {}): JsonObject = withContext(Dispatchers.IO) {
         execute(request(path, "POST", body)).jsonObject
@@ -135,9 +209,62 @@ class LiveSessionClient(
     suspend fun machineLoad(): MachineLoad = pidashJson.decodeFromJsonElement(
         MachineLoad.serializer(), get("/api/system/load"))
 
+    /** Providers/models from pi's models.json, with secrets omitted by the server. */
+    suspend fun modelProviders(): List<ModelProvider> = withContext(Dispatchers.IO) {
+        val response = get("/api/model-config/providers")
+        pidashJson.decodeFromJsonElement(
+            ListSerializer(ModelProvider.serializer()),
+            response["providers"] ?: JsonArray(emptyList()),
+        )
+    }
+
+    /** Save one provider (including its model list) through the protected config route. */
+    suspend fun saveModelProvider(id: String, request: ModelProviderRequest): ModelProviderSaveResult = withContext(Dispatchers.IO) {
+        require(id.matches(Regex("[a-z0-9][a-z0-9._-]{0,63}"))) { "无效的服务商标识" }
+        val body = buildJsonObject {
+            put("api", request.api)
+            put("baseUrl", request.baseUrl)
+            request.apiKey?.takeIf { it.isNotBlank() }?.let { put("apiKey", it) }
+            putJsonArray("models") {
+                request.models.forEach { model ->
+                    add(buildJsonObject {
+                        put("id", model.id)
+                        model.name?.takeIf { it.isNotBlank() }?.let { put("name", it) }
+                        if (model.contextWindow > 0) put("contextWindow", model.contextWindow)
+                        if (model.maxTokens > 0) put("maxTokens", model.maxTokens)
+                        put("reasoning", model.reasoning)
+                        putJsonArray("input") { model.input.forEach { add(JsonPrimitive(it)) } }
+                    })
+                }
+            }
+        }
+        pidashJson.decodeFromJsonElement(
+            ModelProviderSaveResult.serializer(),
+            execute(request("/api/model-config/providers/" + id, "PUT", body)).jsonObject,
+        )
+    }
+
     /** Whether this server has a DashScope key for voice input; the key itself never leaves it. */
     suspend fun asrConfig(): AsrConfig = pidashJson.decodeFromJsonElement(
         AsrConfig.serializer(), get("/api/asr/config"))
+
+    /** Clean up a final ASR transcript with the server's small model. */
+    suspend fun polishVoice(text: String, context: VoicePolishContext?): VoicePolishResult = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("text", text)
+            if (context != null) put("context", buildJsonObject {
+                context.title?.takeIf { it.isNotBlank() }?.let { put("title", it) }
+                context.cwd?.takeIf { it.isNotBlank() }?.let { put("cwd", it) }
+                context.draft?.takeIf { it.isNotBlank() }?.let { put("draft", it) }
+                if (context.recent.isNotEmpty()) putJsonArray("recent") {
+                    context.recent.forEach { message ->
+                        add(buildJsonObject { put("role", message.role); put("text", message.text) })
+                    }
+                }
+            })
+        }
+        pidashJson.decodeFromJsonElement(VoicePolishResult.serializer(), post("/api/asr/polish", body))
+    }
     suspend fun detail(id: String): LiveDetail = pidashJson.decodeFromJsonElement(LiveDetail.serializer(), get(path(id)))
     suspend fun meta(): Map<String, LiveMeta> = pidashJson.decodeFromJsonElement(
         MapSerializer(String.serializer(), LiveMeta.serializer()), get("/api/live-session-meta")["meta"] ?: buildJsonObject {})

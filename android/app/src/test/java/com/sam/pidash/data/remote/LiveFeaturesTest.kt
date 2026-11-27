@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,51 +69,127 @@ class LiveFeaturesTest {
         assertEquals(5, task.copy(endedAt = null, startedAt = 0).elapsedSeconds(now = 5_000))
     }
 
-    @Test fun subagentWorkUsesWebStatusPrecedenceAndDoesNotCountWorkflowChildrenTwice() {
+    @Test fun subagentWorkflowSeparatesTopLevelAgentsAndWorkflowChildren() {
         val snapshot = event("subagent-workflow", """{
-            "conversations":{"running":99,"items":[
-                {"id":"a","status":"idle","activeRunId":"r"},
-                {"id":"b","status":"running","latestRunStatus":"queued"},
-                {"id":"c","status":"running","stalled":true},
-                {"id":"d","status":"running","workflowId":"w"},
-                {"id":"e","status":"running","parentWorkflowId":"w"},
-                {"id":"f","status":"running","workflowTaskId":"t"},
-                null, "bad", {"status":true}, {"status":"new-state"}
-            ]},
-            "workflows":{"active":99,"items":[
-                {"id":"w","status":"running","stages":[{"tasks":[{"status":"running"}]}]},
-                {"id":"q","status":"queued"}, {"id":"p","status":"paused"}, {"id":"z","status":"completed"}
-            ]}
+            "revision":4,
+            "conversations":{
+                "total":4,"running":2,"needsAttention":1,"completed":1,
+                "items":[
+                    {"id":"top","label":"检查 API","status":"running","activeRunId":"run-1"},
+                    {"id":"blocked","label":"等待批准","status":"running","needsAttention":true},
+                    {"id":"child","label":"阶段任务","status":"running","workflowId":"wf-1"},
+                    {"id":"done","label":"已完成","status":"completed"}
+                ]
+            },
+            "workflows":{
+                "total":2,"active":1,"failed":0,
+                "items":[
+                    {"id":"wf-1","label":"发布流程","status":"running","currentStage":1,
+                     "stages":[
+                        {"id":"s1","status":"completed","tasks":[{"id":"t1","status":"completed"}]},
+                        {"id":"s2","status":"running","tasks":[{"id":"t2","status":"running"}]}
+                     ]},
+                    {"id":"wf-2","label":"旧流程","status":"completed","stages":[]}
+                ]
+            }
         }""")
-        val work = subagentWork(detail(snapshot, event("background-commands", """{"tasks":[]}""")))!!
-        assertEquals(LiveWorkCounts(1, 1), work.subagents)
-        assertEquals(LiveWorkCounts(1, 1), work.workflows)
+        val work = subagentWorkflow(detail(snapshot))!!
+        assertEquals(3, work.agentsTotal)
+        assertEquals(1, work.agentsRunning)
+        assertEquals(1, work.agentsAttention)
+        assertEquals(2, work.workflowsTotal)
+        assertEquals(1, work.workflowsActive)
+        assertTrue(work.isExecuting)
+        assertEquals("1 个子 Agent 运行中 · 1 个子 Agent 待处理 · 1 个工作流进行中", work.summaryLabel)
+        // Workflow child conversations must not be counted as another top-level subagent.
+        assertFalse(work.agents.any { it.id == "child" })
+        val workflow = work.workflows.first { it.id == "wf-1" }
+        assertEquals("阶段 2/2 · 任务 1/2 完成", workflow.progressLabel)
+        assertEquals("需处理", liveWorkStatusLabel("blocked"))
     }
 
-    @Test fun subagentWorkUsesLatestSnapshotIncludingAnExplicitClear() {
-        val running = event("subagent-workflow", """{"workflows":{"items":[{"id":"w","status":"running"}]}}""")
-        val settled = event("subagent-workflow", """{"workflows":{"items":[{"id":"w","status":"completed"}]}}""")
+    @Test fun subagentWorkflowFallsBackToCountsWhenItemsAreAbsent() {
+        val snapshot = event("subagent-workflow", """{
+            "conversations":{"total":2,"running":1,"needsAttention":0},
+            "workflows":{"total":3,"active":2,"failed":1}
+        }""")
+        val work = subagentWorkflow(detail(snapshot))!!
+        assertEquals(2, work.agentsTotal)
+        assertEquals(1, work.agentsRunning)
+        assertEquals(3, work.workflowsTotal)
+        assertEquals(2, work.workflowsActive)
+        assertEquals(1, work.workflowsFailed)
+        assertEquals("1 个子 Agent 运行中 · 2 个工作流进行中 · 1 个工作流失败", work.summaryLabel)
+        assertTrue(work.hasAttention)
+    }
+
+    @Test fun subagentWorkflowNeedsAPublishedFeatureObject() {
+        assertNull(subagentWorkflow(null))
+        assertNull(subagentWorkflow(detail()))
+        assertNull(subagentWorkflow(detail(event("btw", """{"revision":1}"""))))
+        assertNull(subagentWorkflow(detail(event("subagent-workflow", """{"conversations":[]}"""))))
+    }
+
+
+    @Test fun backgroundCommandsFallBackToToolResultsWhenTheFeatureIsMissing() {
+        val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"background_command_start","timestamp":"2026-11-01T10:00:00Z","details":{"taskId":"bash-abcd","title":"dev server","status":"running","mode":"background"}}}}"""
+        val snapshot = backgroundSnapshot(detail(start))!!
+        assertEquals(listOf("bash-abcd"), snapshot.activeBackgroundTasks().map { it.taskId })
+        assertEquals("dev server", snapshot.tasks.single().title)
+        assertTrue(snapshot.tasks.single().startedAt > 0)
+        val finished = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"background_command_status","details":{"taskId":"bash-abcd","title":"dev server","status":"exited","mode":"background","exitCode":0}}}}"""
+        assertTrue(backgroundSnapshot(detail(start, finished))!!.activeBackgroundTasks().isEmpty())
+    }
+
+    @Test fun subagentWorkflowFallsBackToTranscriptWithoutAFeatureSnapshot() {
+        val call = """{"type":"message_end","data":{"message":{"role":"assistant","content":[{"type":"toolCall","id":"call-1","name":"subagent_start","arguments":{"label":"核对登录流程","task":"review"}}]}}}"""
+        val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolCallId":"call-1","toolName":"subagent_start","details":{"status":"queued","background":true,"workId":"work-a"},"content":[{"type":"text","text":"Subagent accepted in background (work-a)."}]}}}"""
+        val running = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_results","details":{"status":"completed","mode":"status","pending":[{"workId":"work-a","kind":"agent","status":"running"}],"completed":[]},"content":[{"type":"text","text":"work-a · agent · running · 核对登录流程"}]}}}"""
+        val work = subagentWorkflow(detail(call, start, running))!!
+        assertEquals(1, work.agentsRunning)
+        assertTrue(work.isExecuting)
+        assertEquals("核对登录流程", work.agents.single().label)
+        assertEquals("1 个子 Agent 运行中", work.summaryLabel)
+
+        val done = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_results","details":{"status":"completed","mode":"status","pending":[],"completed":[{"workId":"work-a","kind":"agent","status":"completed"}]},"content":[{"type":"text","text":"work-a · agent · completed · 核对登录流程"}]}}}"""
+        val settled = subagentWorkflow(detail(call, start, running, done))!!
+        assertFalse(settled.isExecuting)
+        assertNull(settled.summaryLabel)
+        assertEquals("completed", settled.agents.single().status)
+    }
+
+    @Test fun workflowFallbackTracksBackgroundWorkflowUntilItSettles() {
+        val call = """{"type":"message_end","data":{"message":{"role":"assistant","content":[{"type":"toolCall","id":"call-w","name":"subagent_workflow","arguments":{"label":"发布检查"}}]}}}"""
+        val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolCallId":"call-w","toolName":"subagent_workflow","details":{"status":"queued","background":true,"workId":"work-w","workflowId":"wf-1"},"content":[{"type":"text","text":"Workflow accepted in background (work-w)."}]}}}"""
+        val running = subagentWorkflow(detail(call, start))!!
+        assertEquals(1, running.workflowsActive)
+        assertEquals("发布检查", running.workflows.single().label)
+        assertEquals("1 个工作流进行中", running.summaryLabel)
+
+        val done = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_results","details":{"status":"completed","mode":"status","pending":[],"completed":[{"workId":"work-w","kind":"workflow","status":"completed"}]},"content":[{"type":"text","text":"work-w · workflow · completed · 发布检查"}]}}}"""
+        val settled = subagentWorkflow(detail(call, start, done))!!
+        assertFalse(settled.isExecuting)
+        assertNull(settled.summaryLabel)
+    }
+
+    @Test fun anExplicitClearDoesNotReviveTranscriptFallback() {
+        val active = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_start","details":{"status":"running","workId":"work-live"}}}}"""
+        assertTrue(subagentWorkflow(detail(active))!!.isExecuting)
         val empty = event("subagent-workflow", """{"conversations":{"items":[]},"workflows":{"items":[]}}""")
+        assertFalse(subagentWorkflow(detail(empty, active))!!.isExecuting)
         val clear = """{"type":"live_feature_snapshot","data":{"feature":"subagent-workflow"}}"""
-        assertNull(subagentWork(detail(event("background-commands", """{"tasks":[]}"""))))
-        assertEquals(1, subagentWork(detail(running))?.active)
-        assertEquals(0, subagentWork(detail(running, settled))?.active)
-        assertEquals(0, subagentWork(detail(running, empty))?.active)
-        assertNull(subagentWork(detail(running, clear)))
-        assertNull(subagentWork(detail(running, event("subagent-workflow", "null"))))
-        assertNull(subagentWork(detail(running, event("subagent-workflow", """{"workflows":{"items":true}}"""))))
+        assertNull(subagentWorkflow(detail(active, clear)))
+        val retained = event("subagent-workflow", """{"conversations":{"items":[{"id":"work-live","label":"已结束","status":"completed"}]},"workflows":{"items":[]}}""")
+        val work = subagentWorkflow(detail(retained, active))!!
+        assertEquals("completed", work.agents.single().status)
+        assertFalse(work.isExecuting)
     }
 
-    @Test fun subagentWorkUpdatesFromTheExistingLiveEventReducer() {
-        fun update(sequence: Int, status: String) = Json.parseToJsonElement("""{
-            "type":"event","processInstanceId":"p","sequence":$sequence,
-            "event":${event("subagent-workflow", """{"workflows":{"items":[{"id":"w","status":"$status"}]}}""")}
-        }""") as kotlinx.serialization.json.JsonObject
-        val running = reduceLiveEvent(detail(), update(1, "running"))!!
-        val done = reduceLiveEvent(running, update(2, "completed"))!!
-        assertEquals(1, subagentWork(running)?.running)
-        assertEquals(0, subagentWork(done)?.active)
-        assertEquals(1, done.entries.size)
+    @Test fun anExplicitBackgroundClearDoesNotReviveTranscriptFallback() {
+        val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"background_command_start","details":{"taskId":"bash-abcd","status":"running","mode":"background"}}}}"""
+        assertNotNull(backgroundSnapshot(detail(start)))
+        val clear = """{"type":"live_feature_snapshot","data":{"feature":"background-commands"}}"""
+        assertNull(backgroundSnapshot(detail(start, clear)))
     }
 
     @Test fun proofJobsAreValidatedAndOrderedLiveFirst() {

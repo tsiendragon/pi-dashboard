@@ -91,14 +91,12 @@ private val isToolItem = { item: LiveTimelineItem ->
     item.role == "tool" || item.role == "toolResult" || item.toolCallId != null
 }
 
-internal fun toolArgumentsObject(raw: String) = raw.takeIf { it.trimStart().startsWith("{") }?.let {
-    runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull()
-}
-
 /** `cd /repo && npm test` — one readable line instead of raw JSON. */
 internal fun toolArgumentPreview(item: LiveTimelineItem): String {
     val raw = item.toolArgs?.trim().orEmpty()
-    val parsed = toolArgumentsObject(raw)
+    val parsed = raw.takeIf { it.startsWith("{") }?.let {
+        runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull()
+    }
     val primary = listOf("command", "path", "file_path", "filePath", "pattern", "url", "prompt", "description")
         .firstNotNullOfOrNull { key -> (parsed?.get(key) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } }
     val text = primary ?: parsed?.entries?.joinToString(" ") { (key, value) ->
@@ -108,7 +106,7 @@ internal fun toolArgumentPreview(item: LiveTimelineItem): String {
     return text.replace('\n', ' ').trim().let { if (it.length > DETAIL_CHARS) it.take(DETAIL_CHARS) + "…" else it }
 }
 
-internal fun toolOutput(item: LiveTimelineItem): String =
+private fun toolOutput(item: LiveTimelineItem): String =
     item.text.trim().takeIf { it.isNotEmpty() && it != "已完成" && it != "执行中…" }.orEmpty()
 
 private fun isRunCode(item: LiveTimelineItem) =
@@ -122,9 +120,15 @@ internal fun NativeStepCard(
     onOpenUrl: (String) -> Unit,
     showArguments: Boolean = false,
     precedingThinking: List<LiveTimelineItem> = emptyList(),
-    onOpenDetails: (() -> Unit)? = null,
+    /**
+     * Activity view passes this to keep the card compact: a tap opens the full
+     * command/output in a dialog instead of expanding an unbounded inline block.
+     * The full-record page leaves it null and keeps its existing inline expansion.
+     */
+    onOpenDetail: ((LiveTimelineItem) -> Unit)? = null,
 ) {
     var open by remember(item.id) { mutableStateOf(false) }
+    val detailMode = onOpenDetail != null
     val scheme = MaterialTheme.colorScheme
     val name = if (isRunCode(item)) "Run Code" else item.toolName ?: "工具"
     val detail = toolArgumentPreview(item)
@@ -136,18 +140,16 @@ internal fun NativeStepCard(
     val thinkingText = (precedingThinking.mapNotNull { it.thinking } + listOfNotNull(toolThinking)).joinToString("\n\n")
     val thinkingCount = precedingThinking.size + if (toolThinking != null) 1 else 0
     val hasCopyableArgs = !item.toolArgs.isNullOrBlank()
-    val expandable = output.isNotEmpty() || hasCopyableArgs || thinkingCount > 0 || (showArguments && item.images.isNotEmpty())
+    val expandable = detailMode || output.isNotEmpty() || hasCopyableArgs || thinkingCount > 0 || (showArguments && item.images.isNotEmpty())
     val active = item.isError || item.status == "error" || item.status == "running"
     Column(Modifier.fillMaxWidth().animateContentSize()) {
         Row(
             Modifier.fillMaxWidth()
-                .then(when {
-                    onOpenDetails != null -> Modifier.clickable(onClickLabel = "查看步骤详情", onClick = onOpenDetails)
-                    expandable -> Modifier.clickable { open = !open }
-                    else -> Modifier
-                })
-                .then(if (onOpenDetails != null || (showArguments && expandable)) Modifier.heightIn(min = 48.dp) else Modifier)
-                .padding(vertical = 3.dp),
+                .then(if (expandable) Modifier.clickable {
+                    if (detailMode) onOpenDetail?.invoke(item) else open = !open
+                } else Modifier)
+                .then(if (detailMode || (showArguments && expandable)) Modifier.heightIn(min = 48.dp) else Modifier)
+                .then(if (detailMode) Modifier else Modifier.padding(vertical = 3.dp)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (active) {
@@ -194,20 +196,17 @@ internal fun NativeStepCard(
                 style = PiType.caption, color = scheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = Spacing.sm),
             )
-            if (onOpenDetails != null) Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = scheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = Spacing.xs).size(16.dp),
-            ) else if (expandable) Icon(
-                imageVector = if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                contentDescription = if (showArguments || hasCopyableArgs) { if (open) "收起记录" else "展开记录" }
+            if (expandable) Icon(
+                imageVector = if (detailMode) Icons.AutoMirrored.Filled.KeyboardArrowRight
+                    else if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                contentDescription = if (detailMode) "查看步骤详情"
+                    else if (showArguments || hasCopyableArgs) { if (open) "收起记录" else "展开记录" }
                     else { if (open) "收起输出" else "展开输出" },
                 tint = scheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = Spacing.xs).size(16.dp),
             )
         }
-        Collapsible(visible = open && expandable) {
+        Collapsible(visible = !detailMode && open && expandable) {
             SelectionContainer {
                 Column(
                     Modifier.fillMaxWidth()
@@ -480,7 +479,7 @@ internal fun NativeMessageCard(
 }
 
 @Composable
-internal fun AttachmentImage(data: String, index: Int) {
+private fun AttachmentImage(data: String, index: Int) {
     val bitmap = rememberAttachmentBitmap(data)
     var open by remember(data) { mutableStateOf(false) }
     Box(

@@ -10,6 +10,10 @@ import com.sam.pidash.data.repo.LivePiRepository
 import com.sam.pidash.domain.model.Backend
 import com.sam.pidash.domain.model.LiveDetail
 import com.sam.pidash.domain.model.SessionKey
+import com.sam.pidash.domain.model.ModelDefinition
+import com.sam.pidash.domain.model.ModelProviderRequest
+import com.sam.pidash.domain.model.VoicePolishContext
+import com.sam.pidash.domain.model.VoicePolishMessage
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -88,6 +92,81 @@ class LiveSessionClientTest {
         assertNull(calls[0].cookie)
         assertEquals("pi_live_session=$cookie", calls[1].cookie)
         assertTrue(calls.all { it.path.startsWith("/api/live-sessions") })
+    }
+
+    @Test fun wordUploadSendsBase64AndReturnsTheHostPath() = runBlocking {
+        handler = { reply(it, """{"ok":true,"paths":["/tmp/pi-dashboard-uploads/1-report.docx"]}""") }
+        val paths = client.uploadFiles(listOf(FileAttachments.UploadRequest("report.docx", "UEsDBAo=", 5)))
+        assertEquals(listOf("/tmp/pi-dashboard-uploads/1-report.docx"), paths)
+        assertEquals("POST", calls.single().method)
+        assertEquals("/api/upload-files", calls.single().path)
+        assertTrue(calls.single().body.contains("report.docx"))
+        assertTrue(calls.single().body.contains("UEsDBAo="))
+    }
+
+    @Test fun pdfPreviewDownloadsRawBytesFromTheFileEndpoint() = runBlocking {
+        handler = {
+            assertTrue(it.requestURI.query.contains("raw=1"))
+            replyBytes(it, "%PDF-1.7".toByteArray(), "application/pdf")
+        }
+        val bytes = client.readBinaryFile("/tmp/知识库/report.pdf")
+        assertEquals("%PDF-1.7", bytes.toString(Charsets.UTF_8))
+        assertEquals("/api/file-read", calls.single().path)
+    }
+
+    @Test fun skillsPassTheSessionCwdAndDecodeTheList() = runBlocking {
+        var query = ""
+        handler = {
+            query = it.requestURI.query.orEmpty()
+            reply(it, """[{"name":"pdf-tools","description":"PDF"},{"name":"review","description":"Code"}]""")
+        }
+        val skills = client.skills("/work/project")
+        assertEquals(listOf("pdf-tools", "review"), skills.map { it.name })
+        assertEquals("/api/skills", calls.single().path)
+        assertTrue(query.contains("cwd=") && query.contains("work") && query.contains("project"))
+        assertTrue(calls.single().body.isEmpty())
+    }
+
+    @Test fun modelProviderListIsReadAndSavedWithoutEchoingTheKey() = runBlocking {
+        handler = { reply(it, """{"providers":[{"id":"custom","api":"openai-completions","baseUrl":"https://llm.example/v1","hasKey":true,"keySource":"stored","models":[{"id":"my-model","contextWindow":32000,"maxTokens":4096}]}]}""") }
+        val providers = client.modelProviders()
+        assertEquals("custom", providers.single().id)
+        assertEquals("my-model", providers.single().models.single().id)
+
+        handler = { reply(it, """{"provider":{"id":"custom","api":"openai-completions","baseUrl":"https://llm.example/v1","hasKey":true,"models":[{"id":"my-model"}]},"allowlistChanged":true,"requiresSessionRestart":true}""") }
+        val saved = client.saveModelProvider(
+            "custom",
+            ModelProviderRequest(
+                api = "openai-completions",
+                baseUrl = "https://llm.example/v1",
+                apiKey = "synthetic-key",
+                models = listOf(ModelDefinition("my-model", contextWindow = 32000, maxTokens = 4096)),
+            ),
+        )
+        assertTrue(saved.allowlistChanged)
+        assertEquals("PUT", calls.last().method)
+        assertEquals("/api/model-config/providers/custom", calls.last().path)
+        assertTrue(calls.last().body.contains("synthetic-key"))
+    }
+
+    @Test fun voicePolishPostsTheSmallContextAndDecodesTheCleanup() = runBlocking {
+        handler = { reply(it, """{"text":"帮我检查这个 API。","polished":true,"model":"qwen-small"}""") }
+        val result = client.polishVoice(
+            "帮我 check 这个 a p i",
+            VoicePolishContext(
+                title = "修复登录",
+                cwd = "/work/app",
+                draft = "先看 README",
+                recent = listOf(VoicePolishMessage("user", "登录在哪里？")),
+            ),
+        )
+        assertEquals("帮我检查这个 API。", result.text)
+        assertEquals(true, result.polished)
+        assertEquals("POST", calls.single().method)
+        assertEquals("/api/asr/polish", calls.single().path)
+        assertTrue(calls.single().body.contains("/work/app"))
+        assertTrue(calls.single().body.contains("登录在哪里？"))
+        assertTrue(calls.single().body.contains("帮我 check"))
     }
 
     @Test fun organizationAndGroupEditsUseExistingProtectedEndpointsWithoutClaiming() = runBlocking {
@@ -355,7 +434,7 @@ class LiveSessionClientTest {
 
     @Test fun machineLoadIsReadOnlyAndKeepsTheLastReadingOnFailure() = runBlocking {
         val repo = repository()
-        handler = { reply(it, """{"cpuCount":8,"cpuPercent":23.4,"load1":1.2,"load5":1.0,"load15":0.8,"memoryTotalBytes":34359738368,"memoryUsedBytes":17179869184,"memoryAvailableBytes":17179869184,"memoryUsedPercent":50.0,"sampledAt":123}""") }
+        handler = { reply(it, """{"cpuCount":8,"cpuPercent":23.4,"load1":1.2,"load5":1.0,"load15":0.8,"memoryTotalBytes":34359738368,"memoryUsedBytes":17179869184,"memoryAvailableBytes":17179869184,"memoryUsedPercent":50.0,"gpu":{"count":1,"name":"AMD GPU","utilizationPercent":37.5,"memoryUsedBytes":2147483648,"memoryTotalBytes":8589934592,"memoryUsedPercent":25.0},"disk":{"totalBytes":536870912000,"usedBytes":268435456000,"availableBytes":268435456000,"usedPercent":50.0},"sampledAt":123}""") }
         calls.clear()
         repo.refreshMachineLoads()
         val loaded = repo.machineLoads.value[backend.id]
@@ -363,6 +442,9 @@ class LiveSessionClientTest {
         assertEquals(8, loaded?.load?.cpuCount)
         assertEquals(23.4, loaded?.load?.cpuPercent ?: -1.0, 0.0)
         assertEquals(50.0, loaded?.load?.memoryUsedPercent ?: -1.0, 0.0)
+        assertEquals(37.5, loaded?.load?.gpu?.utilizationPercent ?: -1.0, 0.0)
+        assertEquals(25.0, loaded?.load?.gpu?.memoryUsedPercent ?: -1.0, 0.0)
+        assertEquals(50.0, loaded?.load?.disk?.usedPercent ?: -1.0, 0.0)
         assertNull(loaded?.error)
         assertEquals(listOf("/api/system/load"), calls.map { it.path })
         assertEquals(listOf("GET"), calls.map { it.method })
@@ -657,8 +739,11 @@ class LiveSessionClientTest {
     }
 
     private fun reply(exchange: FixtureExchange, body: String, status: Int = 200) {
-        val bytes = body.toByteArray()
-        exchange.responseHeaders.set("Content-Type", "application/json")
+        replyBytes(exchange, body.toByteArray(), "application/json", status)
+    }
+
+    private fun replyBytes(exchange: FixtureExchange, bytes: ByteArray, contentType: String, status: Int = 200) {
+        exchange.responseHeaders.set("Content-Type", contentType)
         exchange.sendResponseHeaders(status, bytes.size.toLong())
         exchange.responseBody.use { it.write(bytes) }
     }
