@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { LiveSessionModelOption, LiveSessionSummary } from '../../../shared/src/live-sessions.js'
-import { handleCommand, resetCommandState, type CommandContext } from './commands.js'
+import { handleCommand, resetCommandState, runCommand, type CommandContext } from './commands.js'
 import type { Catalog } from './catalog.js'
 import { DashboardRequestError, type DashboardClient } from './dashboardClient.js'
 import type { Mapping } from './mapping.js'
@@ -76,6 +76,27 @@ describe('Lark /list command', () => {
     const result = await handleCommand('/list', context([makeSession({ sessionName: undefined })]))
 
     expect(result).toContain('「pi-dashboard 项目会话」')
+  })
+
+  it('keeps listing past the first card instead of truncating at 20', async () => {
+    const sessions = Array.from({ length: 25 }, (_, index) =>
+      makeSession({ processInstanceId: `p${index + 1}`, sessionFile: `/s/${index + 1}.jsonl`, sessionName: `会话${index + 1}` }),
+    )
+    const result = await runCommand('/list', context(sessions, []))
+    const reply = typeof result === 'string' ? undefined : result
+
+    // Plain text always carries every session.
+    const text = typeof result === 'string' ? (result ?? '') : (result?.text ?? '')
+    expect(text).toContain('当前 dashboard 有 25 个在线会话')
+    expect(text).toContain('25. 「会话25」')
+
+    // The card pages through them: 20 on the first, the rest as a follow-up card.
+    expect(reply?.card).toBeTruthy()
+    expect(reply?.followUps?.length).toBe(1)
+    const followUp = reply?.followUps?.[0]
+    expect(followUp?.text).toContain('第 2/2 页')
+    expect(followUp?.text).toContain('21. 「会话21」')
+    expect(JSON.stringify(followUp?.card)).toContain('/bind 25')
   })
 })
 

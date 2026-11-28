@@ -415,7 +415,7 @@ describe('GET /api/models', () => {
   it('returns the full Pi model catalog for Settings', async () => {
     const catalog = [
       { provider: 'anthropic', id: 'claude-opus' },
-      { provider: 'dashscope', id: 'kimi-k3' },
+      { provider: 'custom-gateway', id: 'kimi-k3.1-pro' },
     ]
     mockManager.getModels.mockReturnValue(catalog)
 

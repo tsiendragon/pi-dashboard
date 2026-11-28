@@ -14,6 +14,7 @@ import { SERVER_FRAME_BUDGET_BYTES, trimDetailToBudget } from '../live-sessions/
 import { LiveSessionRestarter, LiveSessionRestartError } from '../live-sessions/session-restart.js'
 import { LiveSessionRegistry, LiveSessionRegistryError } from '../live-sessions/registry.js'
 import { LiveSessionCloseError, closeLiveSession } from '../live-sessions/session-close.js'
+import { SubagentIdleReaper, subagentIdleReapMs, subagentReapIntervalMs } from '../live-sessions/subagent-idle-reaper.js'
 import { SessionForkError, createBranchedSessionFile } from '../live-sessions/session-fork.js'
 import { SessionDiscardError, cleanupSessionDiscard, commitSessionDiscard, prepareSessionDiscard, prepareSessionWithdrawal } from '../live-sessions/session-discard.js'
 import { SessionTreeError, buildSessionFamilyGraph, readSessionCompactions } from '../live-sessions/session-tree.js'
@@ -36,6 +37,10 @@ export interface LiveSessionRouteOptions {
   registeredRepos?: () => readonly { id: string; path: string }[]
   /** Overridable in tests so the close path never signals a real process. */
   closeSession?: typeof closeLiveSession
+  /** Idle-reclaim threshold for subagent sessions; 0 disables. Defaults to the environment. */
+  subagentIdleReapMs?: number
+  /** Sweep cadence for the idle reaper. Defaults to the environment. */
+  subagentReapIntervalMs?: number
 }
 
 type AuthenticatedRequest = Request & { liveSessionIdentity?: LiveSessionBrowserIdentity }
@@ -104,6 +109,7 @@ export class LiveSessionRoutes {
   private readonly launcher?: LivePiLauncher
   private readonly restarter: LiveSessionRestarter
   private readonly closeSession: typeof closeLiveSession
+  private readonly subagentReaper: SubagentIdleReaper
   private readonly repoRoots: readonly string[]
   private readonly roots: readonly string[]
   private readonly registeredRepos: () => readonly { id: string; path: string }[]
@@ -129,6 +135,12 @@ export class LiveSessionRoutes {
     this.launcher = options.launcher
     this.restarter = new LiveSessionRestarter({ registry: this.registry, metaStore: this.metaStore, launcher: this.launcher })
     this.closeSession = options.closeSession ?? closeLiveSession
+    this.subagentReaper = new SubagentIdleReaper({
+      list: () => this.registry.list(),
+      close: target => this.closeSession(target),
+      idleMs: options.subagentIdleReapMs ?? subagentIdleReapMs(),
+      intervalMs: options.subagentReapIntervalMs ?? subagentReapIntervalMs(),
+    })
     this.repoRoots = options.repoRoots ?? []
     this.roots = options.roots ?? []
     this.registeredRepos = options.registeredRepos ?? (() => [])
@@ -142,6 +154,9 @@ export class LiveSessionRoutes {
     if (!this.active) {
       this.active = true
       this.subscribeRegistry()
+      // A subagent child outlives its job unless someone closes it; this sweep is
+      // the backstop for machines whose extension version has no idle timer.
+      this.subagentReaper.start()
     }
     if (!this.startPromise) this.startPromise = Promise.all([this.auth.start(), this.groupStore.start(), this.metaStore.start(), this.orderStore.start()]).then(() => undefined).catch(error => {
       this.active = false
@@ -156,6 +171,7 @@ export class LiveSessionRoutes {
     if (!this.active && !this.startPromise) return
     this.active = false
     this.unsubscribeRegistry()
+    this.subagentReaper.stop()
     for (const timer of this.releaseTimers.values()) clearTimeout(timer)
     this.releaseTimers.clear()
     const browserIds = new Set([...this.clients.values()].map(identity => identity.browserClientId))

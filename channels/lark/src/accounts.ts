@@ -15,6 +15,8 @@ export interface AccountsFile {
   accounts: LarkAccount[]
   /** Users allowed to drive the gateway. Empty / absent = unrestricted. */
   allowedUserIds?: string[]
+  /** Dashboard on/off switch. Absent = enabled (older files keep working). */
+  enabled?: boolean
 }
 
 /** Read the dashboard-managed accounts file (written by backend/routes/lark.ts). */
@@ -32,6 +34,19 @@ export async function readAccounts(filePath: string): Promise<AccountsFile> {
 export async function readActiveAccount(filePath: string): Promise<LarkAccount | undefined> {
   const file = await readAccounts(filePath)
   return file.accounts.find(account => account.id === file.activeId)
+}
+
+/**
+ * Dashboard on/off switch. A missing or unreadable file counts as enabled: the
+ * gateway is also run standalone (`npm run lark:dev`) with no accounts file.
+ */
+export async function readGatewayEnabled(filePath: string): Promise<boolean> {
+  try {
+    const parsed = JSON.parse(await readFile(filePath, 'utf8')) as AccountsFile
+    return parsed?.enabled !== false
+  } catch {
+    return true
+  }
 }
 
 /** Allow-list configured from the dashboard (empty array = unrestricted). */

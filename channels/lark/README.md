@@ -52,14 +52,18 @@
 
 ## 运行与部署
 
-网关**已并入 `./run.sh`**：启动 dashboard 时会自动在后台拉起网关（日志 `~/.pi/logs/lark-gateway.log`），并接管上一次的实例；两者属于同一进程组，停止 dashboard 时一起退出。未配置任何 Lark 账号时自动跳过，不影响 dashboard。
+网关**已并入 `./run.sh`**：启动 dashboard 时会自动在后台拉起网关（日志 `~/.pi/logs/lark-gateway.log`），并接管上一次的实例；两者属于同一进程组，停止 dashboard 时一起退出。未配置任何 Lark 账号、或开关为关时自动跳过，不影响 dashboard。
+
+**日常开关不用碰这些脚本**：dashboard 的 **Settings → Lark** 顶部有一个运行开关，打开就立即启动网关，关闭就立即停掉，并写在账号文件的 `enabled` 字段里（缺省 = 开）。`./run.sh`、`scripts/lark-watchdog.sh` 和网关自己都遵守这个字段，所以关了不会被重启或保活脚本复活。面板每 5 秒刷新一次，显示 `运行中 · pid …` / 未运行。
 
 ```bash
-./run.sh                      # 构建前端 + 启动 dashboard + 后台网关
+./run.sh                      # 构建前端 + 启动 dashboard + 后台网关（受开关约束）
 PI_LARK_GATEWAY=off ./run.sh  # 本次不启动网关
 npm run lark:dev              # 单独跑网关（调试用，前台）
 npm run lark:probe            # 只验证 dashboard 通道（不需要 Lark 凭证）
 ```
+
+接口：`GET /api/lark/status` → `{enabled, running, pid}`；`PUT /api/lark/enabled`（body `{enabled:true|false}`）→ 实际启停进程，无可用账号时返回 `error: no_active_account`。
 
 账号在 dashboard **Settings → Lark** 里配置（新增/测试/启用/删除）。切换启用后网关自动生效，无需重启。
 `LARK_APP_ID` / `LARK_APP_SECRET` 环境变量作为后备。
@@ -76,6 +80,7 @@ npm run lark:probe            # 只验证 dashboard 通道（不需要 Lark 凭�
 ```
 
 - 网关不在就拉起（日志照旧写 `~/.pi/logs/lark-gateway.log`），在就什么都不做；只看网关，不碰 dashboard（网关自己会重连 dashboard）。
+- 设置里把开关关掉（`enabled: false`）时直接退出，不会把用户关掉的网关又拉起来。
 - 顺带清理父进程已退出的 `dbus-daemon --session`（> 20 个才动手），inotify 实例用到 90% 时记一条 WARN。
 - 自己的动作记在 `~/.pi/logs/lark-watchdog.log`；`PI_LARK_GATEWAY=off` 或没有 Lark 账号时直接退出。
 - 背景：`acli` 等 CLI 在无 session bus 的机器上每调一次就泄漏一个 dbus-daemon，攒到 inotify 实例上限（128）后网关 `fs.watch` 报 EMFILE 退出。根因已在调用方修掉（`DBUS_SESSION_BUS_ADDRESS=disabled:`），网关也改为 watch 失败时退回轮询；watchdog 是最后一道保险。
@@ -165,6 +170,8 @@ npm run lark:probe            # 只验证 dashboard 通道（不需要 Lark 凭�
 - 使用者需**在每个群里各自** `/list` + `/bind`
 
 管理命令：`/list`、`/bind <序号或名称>`、`/new <cwd>`、`/unbind`、`/status`。
+
+`/list` 会列出**全部**在线会话：一张卡片放不下（20 行）时自动续发下一页卡片，序号连续、每行都带「绑定」按钮，也可以直接发 `/bind <序号>`。以前只显示前 20 个，后面的看不到。
 
 ### 新建会话（`/new`）
 

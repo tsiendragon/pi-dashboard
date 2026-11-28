@@ -17,6 +17,17 @@ export type CardElement = Record<string, unknown>
 export interface RichReply {
   text: string
   card?: LarkCard
+  /**
+   * Extra messages sent right after this one. Long listings (`/list` with more
+   * sessions than fit on one card) continue here instead of being truncated;
+   * each entry keeps its own text fallback for transports without cards.
+   */
+  followUps?: RichFollowUp[]
+}
+
+export interface RichFollowUp {
+  text: string
+  card?: LarkCard
 }
 export type Reply = string | RichReply
 

@@ -2,7 +2,7 @@ import { watch, watchFile } from 'node:fs'
 import { mkdir, open, readFile, unlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { readActiveAccount, readAllowedUserIds } from './accounts.js'
+import { readActiveAccount, readAllowedUserIds, readGatewayEnabled } from './accounts.js'
 import { loadConfig, type LarkGatewayConfig } from './config.js'
 import { Gateway } from './gateway.js'
 import { LarkTransport } from './larkTransport.js'
@@ -68,6 +68,10 @@ function createTransport(
 
 async function main(): Promise<void> {
   const cfg = loadConfig()
+  if (!(await readGatewayEnabled(cfg.accountsPath))) {
+    console.log(`[gateway] disabled in dashboard (enabled=false, ${cfg.accountsPath}); not starting`)
+    return
+  }
   const envAllowedUserIds = (process.env.LARK_ALLOWED_USER_IDS || '')
     .split(',')
     .map(value => value.trim())
@@ -82,7 +86,23 @@ async function main(): Promise<void> {
     if (!release) release = await acquireLock(LOCK_PATH)
   }
 
+  let stopping = false
+  const shutdown = async (): Promise<void> => {
+    if (stopping) return
+    stopping = true
+    await gateway.stop().catch(() => {})
+    await release?.().catch(() => {})
+    process.exit(0)
+  }
+
   const apply = async (reason: string): Promise<void> => {
+    // The dashboard switch wins: `enabled: false` means this process has no reason
+    // to hold a Lark long connection (the caller usually stopped us already).
+    if (!(await readGatewayEnabled(cfg.accountsPath).catch(() => true))) {
+      console.log('[gateway] disabled in dashboard (enabled=false); stopping')
+      await shutdown()
+      return
+    }
     const active = await readActiveAccount(cfg.accountsPath).catch(() => undefined)
     const usesLark = Boolean((active?.appId && active.appSecret) || (cfg.larkAppId && cfg.larkAppSecret))
     if (usesLark) await ensureLock()
@@ -129,11 +149,6 @@ async function main(): Promise<void> {
     pollInstead(error)
   }
 
-  const shutdown = async (): Promise<void> => {
-    await gateway.stop().catch(() => {})
-    await release?.().catch(() => {})
-    process.exit(0)
-  }
   process.on('SIGINT', () => void shutdown())
   process.on('SIGTERM', () => void shutdown())
 }

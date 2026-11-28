@@ -1,88 +1,71 @@
 /**
- * Lark channel account settings.
+ * Lark channel account settings + gateway process switch.
  *
- * The `channels/lark` gateway reads the same file, so accounts configured here
- * take effect in the gateway without any extra plumbing. In "B" mode exactly
- * one account is active at a time (`activeId`).
+ * The `channels/lark` gateway reads the same settings file (see lark-config.ts),
+ * so accounts configured here take effect without any extra plumbing: switching
+ * the active account is hot-reloaded, and `enabled` decides whether the gateway
+ * process should be running at all.
  *
  * appSecret is never returned to the browser: reads are masked, and writing a
  * masked value keeps the stored secret.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { randomUUID } from 'crypto'
-import os from 'os'
-import { dirname, join } from 'path'
 import type { Express, Request, Response } from 'express'
-
-const CONFIG_PATH = join(os.homedir(), '.pi', 'agent', 'run', 'pi-dashboard', 'lark-accounts.json')
-const MASK_PREFIX = '••••'
-
-interface StoredAccount {
-  id: string
-  name: string
-  appId: string
-  appSecret: string
-  /** 'feishu' (open.feishu.cn) or 'lark' (open.larksuite.com). Long-connection is domain-isolated. */
-  domain?: 'feishu' | 'lark'
-  createdAt: string
-}
-
-interface StoredConfig {
-  version: 1
-  activeId: string | null
-  accounts: StoredAccount[]
-  /** Users allowed to drive the gateway. Empty / absent = unrestricted. */
-  allowedUserIds?: string[]
-}
-
-function readConfig(): StoredConfig {
-  try {
-    const parsed = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')) as StoredConfig
-    if (parsed?.version === 1 && Array.isArray(parsed.accounts)) {
-      return {
-        version: 1,
-        activeId: parsed.activeId ?? null,
-        accounts: parsed.accounts,
-        allowedUserIds: Array.isArray(parsed.allowedUserIds) ? parsed.allowedUserIds : [],
-      }
-    }
-  } catch {
-    /* missing or invalid -> empty */
-  }
-  return { version: 1, activeId: null, accounts: [], allowedUserIds: [] }
-}
-
-function writeConfig(config: StoredConfig): void {
-  mkdirSync(dirname(CONFIG_PATH), { recursive: true })
-  const tmp = `${CONFIG_PATH}.tmp`
-  writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
-  renameSync(tmp, CONFIG_PATH)
-}
-
-function maskSecret(secret: string): string {
-  if (!secret) return ''
-  return secret.length <= 4 ? MASK_PREFIX : `${MASK_PREFIX}${secret.slice(-4)}`
-}
-
-function publicAccount(account: StoredAccount) {
-  return {
-    id: account.id,
-    name: account.name,
-    appId: account.appId,
-    domain: account.domain || 'feishu',
-    appSecretMasked: maskSecret(account.appSecret),
-    createdAt: account.createdAt,
-  }
-}
+import {
+  MASK_PREFIX,
+  activeLarkAccount,
+  larkEnabled,
+  publicLarkAccount,
+  readLarkConfig,
+  writeLarkConfig,
+} from '../lark-config.js'
+import { larkGatewayStatus, startLarkGateway, stopLarkGateway } from '../lark-gateway.js'
 
 export function registerLarkRoutes(app: Express): void {
   app.get('/api/lark/accounts', (_req: Request, res: Response) => {
-    const config = readConfig()
+    const config = readLarkConfig()
     res.json({
       activeId: config.activeId,
-      accounts: config.accounts.map(publicAccount),
+      accounts: config.accounts.map(publicLarkAccount),
       allowedUserIds: config.allowedUserIds ?? [],
+      enabled: larkEnabled(config),
     })
+  })
+
+  /** Whether the gateway process is running, next to the switch that asks for it. */
+  app.get('/api/lark/status', (_req: Request, res: Response) => {
+    res.json({ ...larkGatewayStatus(), enabled: larkEnabled() })
+  })
+
+  /**
+   * Flip the gateway on/off. This is the switch the dashboard shows: it starts or
+   * stops the background process right away (no dashboard restart), and writes
+   * `enabled` so run.sh / the watchdog honour it on the next boot.
+   */
+  app.put('/api/lark/enabled', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as { enabled?: unknown }
+    if (typeof body.enabled !== 'boolean') return res.status(400).json({ error: 'enabled_required' })
+    const wanted = body.enabled
+
+    const config = readLarkConfig()
+    config.enabled = wanted
+    writeLarkConfig(config)
+
+    if (!wanted) {
+      const result = await stopLarkGateway()
+      return res.json({ ok: result.ok, enabled: false, running: result.running, pid: result.pid, ...(result.error ? { error: result.error } : {}) })
+    }
+
+    // "On" without credentials would only fall back to the stdio dev transport.
+    const account = activeLarkAccount(config)
+    if (!account?.appId || !account.appSecret) {
+      return res
+        .status(400)
+        .json({ ok: false, enabled: true, running: larkGatewayStatus().running, pid: null, error: 'no_active_account' })
+    }
+
+    const result = await startLarkGateway()
+    return res.json({ ok: result.ok, enabled: true, running: result.running, pid: result.pid, ...(result.error ? { error: result.error } : {}) })
   })
 
   /** Set the allow-list of users permitted to drive the gateway (empty = unrestricted). */
@@ -92,9 +75,9 @@ export function registerLarkRoutes(app: Express): void {
       .map(value => String(value).trim())
       .filter(Boolean)
     const allowedUserIds = [...new Set(list)]
-    const config = readConfig()
+    const config = readLarkConfig()
     config.allowedUserIds = allowedUserIds
-    writeConfig(config)
+    writeLarkConfig(config)
     res.json({ ok: true, allowedUserIds })
   })
 
@@ -104,7 +87,7 @@ export function registerLarkRoutes(app: Express): void {
     const appId = typeof body.appId === 'string' ? body.appId.trim() : ''
     if (!appId) return res.status(400).json({ error: 'appId_required' })
 
-    const config = readConfig()
+    const config = readLarkConfig()
     const id = typeof body.id === 'string' && body.id ? body.id : randomUUID()
     const existing = config.accounts.find(account => account.id === id)
 
@@ -123,33 +106,33 @@ export function registerLarkRoutes(app: Express): void {
       config.accounts.push({ id, name: name || appId, appId, domain, appSecret, createdAt: new Date().toISOString() })
     }
     if (!config.activeId) config.activeId = id
-    writeConfig(config)
+    writeLarkConfig(config)
     res.json({ ok: true, id, activeId: config.activeId })
   })
 
   app.delete('/api/lark/accounts/:id', (req: Request, res: Response) => {
-    const config = readConfig()
+    const config = readLarkConfig()
     const before = config.accounts.length
     config.accounts = config.accounts.filter(account => account.id !== req.params.id)
     if (config.accounts.length === before) return res.status(404).json({ error: 'not_found' })
     if (config.activeId === req.params.id) config.activeId = config.accounts[0]?.id ?? null
-    writeConfig(config)
+    writeLarkConfig(config)
     res.json({ ok: true, activeId: config.activeId })
   })
 
   /** Switch which account the gateway uses (B mode). */
   app.post('/api/lark/accounts/:id/activate', (req: Request, res: Response) => {
-    const config = readConfig()
+    const config = readLarkConfig()
     const account = config.accounts.find(candidate => candidate.id === req.params.id)
     if (!account) return res.status(404).json({ error: 'not_found' })
     config.activeId = account.id
-    writeConfig(config)
+    writeLarkConfig(config)
     res.json({ ok: true, activeId: config.activeId })
   })
 
   /** Verify credentials by requesting a tenant access token from Lark. */
   app.post('/api/lark/accounts/:id/verify', async (req: Request, res: Response) => {
-    const config = readConfig()
+    const config = readLarkConfig()
     const account = config.accounts.find(candidate => candidate.id === req.params.id)
     if (!account) return res.status(404).json({ error: 'not_found' })
     try {

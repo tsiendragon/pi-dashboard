@@ -212,17 +212,47 @@ async function listSessions(ctx: CommandContext): Promise<Reply> {
       ? `暂时无法读取 dashboard 的 live-session：${staleReason}`
       : '当前 dashboard 没有在线的 live-session。'
   }
+  // Every session is returned: one card per page, the rest as follow-up messages
+  // (the list used to stop at LIST_CARD_MAX, so later entries were unreachable).
+  const pages = paginate(sessions, LIST_CARD_MAX)
+  const linesOf = (page: LiveSessionSummary[], pageIndex: number): string[] =>
+    page.map((summary, index) => `${pageIndex * LIST_CARD_MAX + index + 1}. ${describe(summary, ctx)}`)
   const text = [
     `当前 dashboard 有 ${sessions.length} 个在线会话${staleReason ? `（缓存列表，刷新失败：${staleReason}）` : ''}（用 /bind <序号> 绑定到当前聊天）：`,
-    ...sessions.map((summary, index) => `${index + 1}. ${describe(summary, ctx)}`),
+    ...linesOf(sessions, 0),
   ].join('\n')
-  return { text, card: listCard(sessions, ctx, staleReason) }
+  const cards = pages.map((page, pageIndex) =>
+    listCard(page, ctx, { staleReason, offset: pageIndex * LIST_CARD_MAX, total: sessions.length, pageIndex, pageCount: pages.length }),
+  )
+  const followUps = pages.slice(1).map((page, index) => ({
+    text: [`在线会话（第 ${index + 2}/${pages.length} 页）：`, ...linesOf(page, index + 1)].join('\n'),
+    card: cards[index + 1],
+  }))
+  return { text, card: cards[0], ...(followUps.length ? { followUps } : {}) }
+}
+
+/** Split a list into pages; an empty list still yields one (empty) page. */
+function paginate<T>(items: T[], size: number): T[][] {
+  const pages: T[][] = []
+  for (let index = 0; index < items.length; index += size) pages.push(items.slice(index, index + size))
+  return pages.length ? pages : [[]]
+}
+
+interface ListCardPage {
+  staleReason: string
+  /** 1-based index of the first row on this page, so numbering continues across pages. */
+  offset: number
+  total: number
+  pageIndex: number
+  pageCount: number
 }
 
 /** One row per session with a bind button; the bound one gets an unbind button instead. */
-function listCard(sessions: LiveSessionSummary[], ctx: CommandContext, staleReason: string): RichReply['card'] {
+function listCard(sessions: LiveSessionSummary[], ctx: CommandContext, page: ListCardPage): RichReply['card'] {
+  const { staleReason, offset, total, pageIndex, pageCount } = page
   const current = ctx.mapping.lookup(ctx.chatId, ctx.threadId)
-  const rows = sessions.slice(0, LIST_CARD_MAX).flatMap((summary, index) => {
+  const rows = sessions.flatMap((summary, index) => {
+    const number = offset + index + 1
     const project = basename(summary.cwd.replace(/[\\/]+$/, '')) || summary.cwd
     const isBoundHere = !!summary.sessionFile && current?.sessionFile === summary.sessionFile
     const elsewhere = summary.sessionFile
@@ -235,21 +265,22 @@ function listCard(sessions: LiveSessionSummary[], ctx: CommandContext, staleReas
       ...(summary.model ? [inline(summary.model.id)] : []),
       ...(isBoundHere ? ['**✅ 已绑定本聊天**'] : elsewhere ? ['🔗 已绑定其他聊天'] : []),
     ].join(' · ')
-    const body = `**${index + 1}. ${inline(sessionLabel(summary))}**\n${meta}\n<font color='grey'>${inline(summary.cwd)}</font>`
+    const body = `**${number}. ${inline(sessionLabel(summary))}**\n${meta}\n<font color='grey'>${inline(summary.cwd)}</font>`
     const action: ButtonSpec | undefined = isBoundHere
       ? { text: '解绑', command: '/unbind' }
       : summary.sessionFile
-        ? { text: '绑定', command: `/bind ${index + 1}`, type: 'primary' }
+        ? { text: '绑定', command: `/bind ${number}`, type: 'primary' }
         : undefined
     return [...(index > 0 ? [hr()] : []), actionRow(body, action)]
   })
+  const subtitle = pageCount > 1 ? `第 ${pageIndex + 1}/${pageCount} 页，共 ${total} 个会话 · 点「绑定」接到当前聊天` : '点「绑定」把会话接到当前聊天'
   return card({
-    title: `在线会话（${sessions.length}）`,
-    subtitle: staleReason ? `缓存列表，刷新失败：${staleReason}` : '点「绑定」把会话接到当前聊天',
+    title: `在线会话（${total}）`,
+    subtitle: staleReason ? `缓存列表，刷新失败：${staleReason}` : subtitle,
     template: staleReason ? 'orange' : 'blue',
     elements: [
       ...rows,
-      ...(sessions.length > LIST_CARD_MAX ? [md(`还有 ${sessions.length - LIST_CARD_MAX} 个未显示，用 /bind <序号> 绑定。`, { size: 'notation' })] : []),
+      ...(pageCount > 1 ? [md(`第 ${pageIndex + 1}/${pageCount} 页（共 ${total} 个会话）。也可直接发 /bind <序号> 绑定。`, { size: 'notation' })] : []),
       hr(),
       buttonRow([
         { text: '🔄 刷新', command: '/list' },

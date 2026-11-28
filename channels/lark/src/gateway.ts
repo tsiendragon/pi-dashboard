@@ -188,10 +188,20 @@ export class Gateway {
     const scope = scopeOf(chatId, threadId)
     const text = replyText(reply)
     const cardJson = typeof reply === 'string' ? noticeCard(text) : reply.card ?? noticeCard(text)
+    // Long listings (`/list`) put the sessions that do not fit on the first card in here.
+    const followUps = typeof reply === 'string' ? [] : reply.followUps ?? []
     if (this.transport.sendCard) {
-      console.log(`[out] reply -> ${scope} (${text.length} chars, card)`)
+      console.log(`[out] reply -> ${scope} (${text.length} chars, card${followUps.length ? ` +${followUps.length}` : ''})`)
       try {
         await this.deliver(chatId, threadId, cardJson, text)
+        // One failed page must not swallow the pages after it.
+        for (const [index, extra] of followUps.entries()) {
+          try {
+            await this.deliver(chatId, threadId, extra.card ?? noticeCard(extra.text), extra.text)
+          } catch (error) {
+            console.warn(`[out] follow-up ${index + 2} failed -> ${scope}: ${errorText(error)}`)
+          }
+        }
       } catch (error) {
         console.error(`[out] reply failed -> ${scope}: ${errorText(error)}`)
         throw new ReplyFailedError(errorText(error))
