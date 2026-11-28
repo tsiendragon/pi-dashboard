@@ -137,6 +137,8 @@ dashboard 不是自己跑 agent，而是为每个会话 slot 起一个 `pi --mod
 | `CODEX_HOME` | Token Cost 读取 Codex 额度时使用的 Codex CLI 配置/登录目录 | Codex CLI 默认目录（通常 `~/.codex`） |
 | `CLAUDE_CONFIG_DIR` | Token Cost 读取 Claude Code 额度时查找 OAuth 登录文件的目录 | `~/.claude` |
 | `PI_DASH_LIVE_SESSION_GROUPS` / `PI_DASH_LIVE_SESSION_META` / `PI_DASH_LIVE_SESSION_ORDER` | live session 分组/元数据/排序文件 | 默认 `<agent dir>/pi/live-session-*.json` |
+| `PI_SUBAGENT_IDLE_REAP_MS` | 子代理会话空闲多久后自动结束（毫秒）；`0` 关闭该回收 | `1800000`（30 分钟） |
+| `PI_SUBAGENT_IDLE_REAP_INTERVAL_MS` | 上面的空闲检查多久扫一次（毫秒，最小 5 秒） | `60000`（1 分钟） |
 | `PI_TASK_JOURNAL_ROOT` | 任务日志仓库根（可选，覆盖 `tasks.journal.roots`） | 默认空：**纯配置驱动**，不探测固定路径 |
 | `PIMATRIX_PYTHON` | pi-matrix Python 内核使用的解释器；dashboard 的 `/api/pimatrix/*` 和 pi 的 `proof_*` 工具都读它 | `<pi-matrix>/verifier/.venv/bin/python` → `python3` |
 | `PIMATRIX_PACKAGE` | pi-matrix 本地 checkout 路径（未设置时从全局 Pi settings、`~/repos/pi_matrix` 探测；不读取项目 settings） | 自动探测 |
@@ -153,6 +155,9 @@ dashboard 不是自己跑 agent，而是为每个会话 slot 起一个 `pi --mod
 | `PI_MEMORY_DRAFT_DIR` / `PI_MEMORY_PUBLISHED_DIR` | 夜间记忆草稿与批准后发布稿的落盘目录 | 记忆数据目录下的 `drafts` / `published` |
 | `PI_MEMORY_AGENTS_FILE` / `PI_MEMORY_SKILL_DIR` | 发布记忆时写入的 `AGENTS.md` 与 skills 目录 | `<agent dir>/AGENTS.md` / `<agent dir>/skills` |
 | `DASHSCOPE_API_KEY` / `ANTHROPIC_API_KEY` 等 | 模型 provider 凭证 | 无 |
+| `LARK_GW_LOG` | Lark 机器人网关日志路径（`./run.sh`、保活脚本、设置页启停都会用它） | `~/.pi/logs/lark-gateway.log` |
+| `LARK_APP_ID` / `LARK_APP_SECRET` | Lark 机器人凭证的后备来源（正常在设置页里配，写进账号文件） | 无 |
+| `DBUS_SESSION_BUS_ADDRESS` | 拉子进程（`acli`、Lark 网关等）时禁止自动拉起 session bus，否则会泄漏 `dbus-daemon` 直到 inotify 用尽 | 网关与保活脚本里为 `disabled:` |
 | `DASHSCOPE_BASE_URL` / `DASHSCOPE_TTS_BASE_URL` | DashScope 端点覆盖（ASR/TTS） | 官方端点 |
 | `DASHSCOPE_ASR_POLISH_MODEL` | 语音识别后润色主模型（DeepSeek V4.1 Flash，thinking high） | `deepseek-v4.1-flash-1017` |
 | `DASHSCOPE_IMAGE_ENDPOINT` | 表情包图片生成/编辑的完整 HTTPS 地址，不复用语音端点 | `https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation` |
@@ -567,7 +572,9 @@ System 页的「Vault / 日常笔记」卡片从这里读：只统计各子目�
 - `agentResources.allowedTools`：省略时使用专用监督工具白名单；不支持任意 Bash、编辑工具。Skill 的判断规则不替代后端权限。
 - 主会话启动固定使用 `--no-extensions` + 显式 `--extension`，并且用 **`--no-builtin-tools`**（不要用 `--tools` 清空工具，那会连扩展工具一起禁用，监督扩展会直接报“可用工具缺失”而退出）。
 - **资源指纹只做提示，不再拦任何调用**：主会话启动时把当时的三个指纹（启动形状 `revision`、角色/Skill 文本 `contentRevision`、扩展源码 `extensionsRevision`）写进凭据，之后每次 `supervisor_context` 比对一次，落后就返回 `resourceNotice` 让人知道“重启才生效”，**读写通道都照常可用**。历史原因：早期版本拿指纹做门禁，改一段提示词就把在跑的主会话整条 403，属于自找麻烦，已去掉（用户决定）。监督台的 `extensionsStale` 只覆盖扩展代码这一种落后。
-- **启动命令追加的 flag 必须由已加载扩展提供**：因为主会话关闭了扩展自动发现，launcher 脚本（如 `pi-clean`）硬编码的 `--goal-continuation` 需要把 `packages/pi-tsien-goal/src/index.ts` 加进 `extensionPaths`，否则 pi 会以“Unknown option”直接退出，表现为 `live_pi_registration_timeout`（且启动输出为空）。换 launcher 或加自定义 flag 时同理。- `mode`：默认 `observe`；`coordinate` 允许向明确授权且空闲、未被用户占用的会话发送有证据的协调建议。不会自动回答敏感确认、重启会话或执行发布操作。
+- **启动命令追加的 flag 必须由已加载扩展提供**：因为主会话关闭了扩展自动发现，launcher 脚本（如 `pi-clean`）硬编码的 `--goal-continuation` 需要把 `packages/pi-tsien-goal/src/index.ts` 加进 `extensionPaths`，否则 pi 会以“Unknown option”直接退出，表现为 `live_pi_registration_timeout`（且启动输出为空）。换 launcher 或加自定义 flag 时同理。
+- **launcher 不要用单个 argv 传大段提示词**：Linux 单参数上限 128 KiB（`MAX_ARG_STRLEN`），`--append-system-prompt "$内容"` 在项目 `AGENTS.md` 涨过 128 KiB 后会直接 `E2BIG`（`/usr/bin/env: 参数列表过长`），表现为这个目录的 live session 完全起不来、重启也失败。`pi-clean` 已改成把合并后的提示词写到 `${XDG_RUNTIME_DIR:-/tmp}/pi-clean-prompts/<sha1>.md` 再传文件路径（pi 的 `--append-system-prompt` 支持路径，内容顺序不变）。例：`tasks/example-team/example-task-v1/AGENTS.md` 已 181 KiB。
+- `mode`：默认 `observe`；`coordinate` 允许向明确授权且空闲、未被用户占用的会话发送有证据的协调建议。不会自动回答敏感确认、重启会话或执行发布操作。
 
 先在 LiveSession 认证面板完成浏览器认证。若尚无任何范围，监督台提供明确标注“授权全部已接入任务和会话”的启用按钮；已有范围则沿用配置，不隐式扩大。启用不会自动启动模型，需再从全局“主 Agent”弹窗启动专用会话。启动参数关闭普通资源/上下文自动发现，显式加载本段指定资源和必需的 LiveSession 桥。新增资源不写入全局 `~/.pi/agent`。
 

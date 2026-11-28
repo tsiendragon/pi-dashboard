@@ -53,6 +53,21 @@
 
 此改动需要用户自行执行 `./run.sh` 构建前端并重启后端后生效；agent 不代为部署。重启使用的环境也必须包含相应图片服务密钥。真实接口连通性、计费和出图质量需使用实际配置验证。
 
+## 模型排行榜的本机关联表
+
+`/insights` 的模型排行榜里，「已启用 / 本月花费 / 单价 / 速度」这几列需要知道榜单模型对应本机哪些 provider/model。这份关联表**不写在前端源码里**，而是放在 `frontend/src/data/ourModels.local.json`（已加入 `.gitignore`），避免把个人 provider 与模型清单提交到公开仓库：
+
+```json
+{
+  "_noCacheAccounting": ["<provider-without-cache-reporting>"],
+  "claude-sonnet-5-5": ["<provider>/<model>", "<provider-2>/<model>"]
+}
+```
+
+以下划线开头的键是元数据，不会被当成模型 slug；`_noCacheAccounting` 列出「账本不上报缓存 token」的 provider，这些通道的单价会标 † 提醒偏高（具体是哪些通道由本地配置决定，源码不写死）。
+
+键是 `frontend/src/data/modelScores.ts` 里的 `slug`，值是本机实际使用的 provider/model key（与 `/api/usage` 返回的 `key` 一致）。格式参考随仓库提供的 `ourModels.example.json`。没有这份文件时页面仍能显示公开能力分数，只是不显示成本/速度、「已启用」标记，并且「只看已启用」默认不勾选；文件改动后需要重新构建前端（`./run.sh`）才生效。
+
 ## 品牌图标
 
 左上角使用 `frontend/public/logo.png`（512×512），浏览器标签页使用 `favicon.png`（64×64），兼容图标 `favicon.ico` 包含 16/32/48 像素版本；安装图标为 `icon-192.png`、`icon-512.png`。入口附带 `?v=user-pi-2`，避免沿用旧图缓存。旧 `logo.svg` 不再作为标签页入口。
@@ -620,6 +635,39 @@ Cost · Time 页第四个标签「子 Agent」统计每次派发和它的结果�
 - 接口 `GET /api/subagent-stats?days=7&timezone=…`，`days` 限制在 1–90。
 
 限制：台账只记本机 Pi 进程的派发，并且只从升级后开始记；升级前的历史派发不在文件里。远程 dashboard 读的是它自己机器上的台账，看不到另一台机器的记录。台账是普通 JSON 行，可以删掉重建，但删了就丢历史。
+
+## 空闲子 Agent 的自动回收
+
+子 Agent 的 `pi` 子进程在任务结束后不会自己退出：取消任务只标记状态并中断这一轮运行，进程停在空闲待命；父会话退出也不会带走它。结果是空闲进程越积越多，每个都占着内存，侧栏还一直挂着一行「子助手」。实测一个父会话积了 8 个，闲置一天约 950 MB。
+
+dashboard 自带服务端兜底：`role=subagent`、状态为 `idle`、超过 `PI_SUBAGENT_IDLE_REAP_MS`（默认 30 分钟）没有任何事件，就按「停止」按钮同一条路径结束它（结束前先校验 pid 确实属于子代理进程）。检查频率由 `PI_SUBAGENT_IDLE_REAP_INTERVAL_MS`（默认 1 分钟）控制，设 `PI_SUBAGENT_IDLE_REAP_MS=0` 关闭。变量说明见 `guide/config.md`。
+
+想立刻清一次、或在别的机器上兜底时用脚本：
+
+```bash
+python3 scripts/reap-orphans.py                 # 只报告，不动进程
+python3 scripts/reap-orphans.py --apply         # 清空闲子 Agent + 遗留的 dbus 孤儿
+python3 scripts/reap-orphans.py --dbus-only --apply
+```
+
+同一个脚本还会清理子 Agent 遗留的 `dbus-daemon` 孤儿：子 Agent 里执行的命令可能自动拉起 session bus，子 Agent 退出后这些守护进程会以 pid 1 为父进程一直留着。脚本只结束「父进程已不在、且没有任何进程连着它」的那些，仍有人用的会跳过。
+
+另外两层预防（需要新版子 Agent 扩展 / dashboard 配合）：
+
+- 子 Agent 扩展自己也会回收：会话空闲超过 `PI_SUBAGENT_SESSION_IDLE_MS`（默认 30 分钟，`0` 关闭）就结束它的子进程；子进程还会监视父进程，父进程不在了就自己退出，不会再变成孤儿。
+- 无头机器建议在 `~/.pi/agent/dashboard.env` 里加 `DBUS_SESSION_BUS_ADDRESS=disabled:`：pi 的 bash 工具用 `bash -c` 执行、环境直接继承 pi 进程，因此不再为每条命令拉起一个 dbus，也就没有再遗留的孤儿。
+
+## Lark / 飞书机器人网关（可在设置里开关）
+
+设置页「飞书 / Lark」标签顶部有一个**运行开关**，不用再手工启停进程：
+
+- 打开 = 立即在后台启动网关进程（`channels/lark/src/index.ts`）并连上飞书/Lark；面板每 5 秒刷新一次，显示 `运行中 · pid …` 或「未运行」。
+- 关闭 = 立即停掉该进程，重启 dashboard 也不会自动拉起。
+- 开关状态存在账号配置文件 `~/.pi/agent/run/pi-dashboard/lark-accounts.json` 的 `enabled` 字段（缺省 = 开，老文件行为不变）。
+- 三处都遵守这个字段：`./run.sh`（开机启动时）、`scripts/lark-watchdog.sh`（保活）和网关自己（读到时为关就退出）。所以「关」是持久的，不会因为重启或保活脚本复活。
+- 接口：`GET /api/lark/status` 返回 `{enabled, running, pid}`，`PUT /api/lark/enabled`（body `{enabled: true|false}`）负责真正启停。没有可用账号时返回 `error: no_active_account`，不会假装开启。
+
+会话命令 `/list` 现在**列出全部在线会话**：超过 20 个会自动续发后续卡片（每页 20 个，序号连续），每行仍带「绑定」按钮，也可以直接发 `/bind <序号>`。
 
 ## 1. 依赖与构建
 

@@ -32,7 +32,22 @@ const baseProps = {
   onDeleteComment: vi.fn(),
 }
 
-beforeEach(() => { vi.clearAllMocks() })
+function selectPreviewText(text: string) {
+  const node = screen.getByTestId('md-render').firstChild as Text
+  const start = node.data.indexOf(text)
+  const range = document.createRange()
+  range.setStart(node, start)
+  range.setEnd(node, start + text.length)
+  const selection = window.getSelection()!
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks()
+  vi.clearAllMocks()
+  window.getSelection()?.removeAllRanges()
+})
 
 describe('DocumentPanel — Version Picker', () => {
   it('AC1: shows version dropdown with versions and Current', () => {
@@ -148,12 +163,7 @@ describe('DocumentPanel — Right-click Comment', () => {
     const contentArea = container.querySelector('.flex-1.overflow-hidden.p-4')
     expect(contentArea).toBeTruthy()
 
-    // Simulate a text selection via getSelection mock
-    const mockSelection = {
-      isCollapsed: false,
-      toString: () => 'line 2',
-    }
-    vi.spyOn(window, 'getSelection').mockReturnValue(mockSelection as any)
+    selectPreviewText('line 2')
 
     // Right-click on content area
     fireEvent.contextMenu(contentArea!)
@@ -186,7 +196,7 @@ describe('DocumentPanel — Right-click Comment', () => {
       <DocumentPanel {...baseProps} content={content} />
     )
     const contentArea = container.querySelector('.flex-1.overflow-hidden.p-4')
-    vi.spyOn(window, 'getSelection').mockReturnValue({ isCollapsed: false, toString: () => 'Some body text' } as any)
+    selectPreviewText('Some body text')
 
     fireEvent.contextMenu(contentArea!)
     fireEvent.click(screen.getByText(/Add Comment/))
@@ -199,7 +209,7 @@ describe('DocumentPanel — Right-click Comment', () => {
     const inputRoot = input.closest('div.ml-\\[3em\\]') as HTMLElement
     fireEvent.click(within(inputRoot).getByRole('button', { name: /^save$/i }))
 
-    expect(baseProps.onAddComment).toHaveBeenCalledWith(3, 3, 'clarify this', 'Some body text')
+    expect(baseProps.onAddComment).toHaveBeenCalledWith(3, 3, 'clarify this', 'Some body text', 0)
 
     vi.restoreAllMocks()
   })

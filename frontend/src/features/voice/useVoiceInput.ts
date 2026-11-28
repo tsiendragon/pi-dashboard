@@ -4,6 +4,8 @@ import { normalizeAsrLanguage } from '@shared/asr.js'
 const REALTIME_PATH = '/api/asr/realtime'
 const REALTIME_SAMPLE_RATE = 16_000
 const CONNECT_TIMEOUT_MS = 15_000
+/** How long a send waits for the final transcript after asking the service to finish. */
+const FLUSH_TIMEOUT_MS = 4_000
 
 interface RealtimeCapture {
   socket?: WebSocket
@@ -17,8 +19,18 @@ interface RealtimeCapture {
   cancelled: boolean
   hasTranscript: boolean
   hasError: boolean
+  /** Set while a send waits for the last dictated words; final segments land here, not in the draft. */
+  flush?: { texts: string[]; settle: (text: string) => void }
   resolveReady?: () => void
   rejectReady?: (error: Error) => void
+}
+
+/** Hand back whatever the flush collected so the caller can send it; safe to call twice. */
+function settleFlush(capture: RealtimeCapture): void {
+  const flush = capture.flush
+  if (!flush) return
+  capture.flush = undefined
+  flush.settle(flush.texts.join(' '))
 }
 
 function micErrorMessage(caught: unknown): string {
@@ -108,6 +120,8 @@ export interface VoiceInput {
   /** Start recording, or finish + transcribe when already recording. */
   toggle: () => void
   stop: () => void
+  /** Stop and resolve with the segments still in flight (for "send stops dictation"). */
+  stopAndFlush: () => Promise<string>
   clearError: () => void
 }
 
@@ -134,6 +148,7 @@ export function useVoiceInput({ language, onTranscript }: VoiceInputOptions = {}
   const finishCapture = useCallback((capture: RealtimeCapture, closeSocket: boolean) => {
     releaseAudio(capture)
     if (captureRef.current === capture) captureRef.current = null
+    settleFlush(capture)
     if (closeSocket && capture.socket && capture.socket.readyState < WebSocket.CLOSING) {
       capture.socket.close(1000, 'voice input finished')
     }
@@ -181,7 +196,9 @@ export function useVoiceInput({ language, onTranscript }: VoiceInputOptions = {}
       setInterimTranscript('')
       if (transcript) {
         capture.hasTranscript = true
-        callbacksRef.current?.(transcript)
+        // A pending send owns these words; otherwise they belong in the draft.
+        if (capture.flush) capture.flush.texts.push(transcript)
+        else callbacksRef.current?.(transcript)
       }
       return
     }
@@ -315,6 +332,24 @@ export function useVoiceInput({ language, onTranscript }: VoiceInputOptions = {}
     }
   }, [finishCapture])
 
+  /**
+   * Stop recording and hand back the words still being transcribed, so a send can
+   * carry the whole sentence instead of dropping whatever was in flight.
+   * Resolves with '' when nothing was recording or no extra segment arrived.
+   */
+  const stopAndFlush = useCallback((): Promise<string> => {
+    const capture = captureRef.current
+    if (!capture || capture.finished) return Promise.resolve('')
+    return new Promise<string>(resolve => {
+      const timer = setTimeout(() => settleFlush(capture), FLUSH_TIMEOUT_MS)
+      capture.flush = {
+        texts: [],
+        settle: text => { clearTimeout(timer); resolve(text) },
+      }
+      stop()
+    })
+  }, [stop])
+
   const toggle = useCallback(() => {
     const capture = captureRef.current
     if (capture) {
@@ -333,5 +368,5 @@ export function useVoiceInput({ language, onTranscript }: VoiceInputOptions = {}
 
   const clearError = useCallback(() => setError(undefined), [])
 
-  return { listening, connecting, transcribing, interimTranscript, supported, error, toggle, stop, clearError }
+  return { listening, connecting, transcribing, interimTranscript, supported, error, toggle, stop, stopAndFlush, clearError }
 }

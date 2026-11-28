@@ -91,6 +91,10 @@ See the pi sessions that are **currently running**, and take one over.
 
 Sessions that are actively working show a small animated glyph at the head of the row — a mallet tapping a wooden fish, with a floating "+1" — so you can tell at a glance which ones are busy.
 
+Each row also carries a small **⚡ hit-rate** badge right after the title: the prompt-cache hit ratio of that session's **most recent request**. Hover it to see just two percentages — latest request and this session's cumulative average.
+
+Three colour bands: **green above 90%** (healthy), **yellow 70–90%** (slipping — usually a shifting context or a freshly started session), **red below 70%** (the cache is barely working, so cost climbs). The ratio is `cache read ÷ (plain input + cache read + cache write)`, the same definition the Cost · Time page uses. Numbers come from the dashboard's own usage ledger; the first open scans the history in the background (~1s), after which only newly appended rows are read.
+
 ---
 
 ## Subagents

@@ -139,6 +139,8 @@ export default function LiveSessionComposer({ status, activity, activityExtra, d
   const [uploadingFiles, setUploadingFiles] = useState(false)
   const [deliverAs, setDeliverAs] = useState<'steer' | 'followUp'>(DEFAULT_DELIVER_AS)
   const [sending, setSending] = useState(false)
+  /** Guards the async gap while dictation is flushed, so one click sends only once. */
+  const sendingRef = useRef(false)
   const [expanded, setExpanded] = useState(false)
   const [resizingImages, setResizingImages] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
@@ -295,27 +297,45 @@ export default function LiveSessionComposer({ status, activity, activityExtra, d
     intakeCandidateFiles(Array.from(event.dataTransfer.files))
   }
 
+  // 正在听写时也算有内容可发：点发送=结束录音并把最后一句一起发出去。
+  const voicePending = voiceInput.listening || voiceInput.transcribing
+
+  /**
+   * Stop recording and carry the words still being transcribed into this send.
+   */
   const submit = async (): Promise<void> => {
-    const filePrefix = pendingFiles.map(file => file.path).join('\n')
-    const quotePrefix = buildQuoteReplyMessage(quotes ?? [])
-    const typed = [filePrefix, quotePrefix, text.trim()].filter(Boolean).join('\n\n')
-    const value = typed || (pendingImages.length > 0 ? '请分析这张图片。' : '')
-    if (!value || sending || disabled) return
-    const images = pendingImages.map(image => ({ type: image.type, data: image.data, mimeType: image.mimeType }))
-    setSending(true)
+    if (sending || disabled || sendingRef.current) return
+    sendingRef.current = true
     try {
-      if (images.length > 0) await onSubmit(value, status === 'running' ? deliverAs : undefined, images)
-      else await onSubmit(value, status === 'running' ? deliverAs : undefined)
-      setText('')
-      setPendingImages([])
-      setPendingFiles([])
-      onClearQuotes?.()
-      setImageError(undefined)
-      setFileError(undefined)
-    } catch {
-      // The page keeps the detailed error; preserve the draft for retry.
+      // 点发送就结束听写：麦克风立刻关掉，等最后一句识别回来一起发，避免把话尾截掉。
+      // 没在听写时不做任何 await，普通发送仍然是同步的。
+      const dictated = voicePending
+        ? await voiceInput.stopAndFlush()
+        : ''
+      const draft = dictated ? appendVoiceTranscript(text, dictated) : text
+      const filePrefix = pendingFiles.map(file => file.path).join('\n')
+      const quotePrefix = buildQuoteReplyMessage(quotes ?? [])
+      const typed = [filePrefix, quotePrefix, draft.trim()].filter(Boolean).join('\n\n')
+      const value = typed || (pendingImages.length > 0 ? '请分析这张图片。' : '')
+      if (!value) return
+      const images = pendingImages.map(image => ({ type: image.type, data: image.data, mimeType: image.mimeType }))
+      setSending(true)
+      try {
+        if (images.length > 0) await onSubmit(value, status === 'running' ? deliverAs : undefined, images)
+        else await onSubmit(value, status === 'running' ? deliverAs : undefined)
+        setText('')
+        setPendingImages([])
+        setPendingFiles([])
+        onClearQuotes?.()
+        setImageError(undefined)
+        setFileError(undefined)
+      } catch {
+        // The page keeps the detailed error; preserve the draft for retry.
+      } finally {
+        setSending(false)
+      }
     } finally {
-      setSending(false)
+      sendingRef.current = false
     }
   }
 
@@ -730,7 +750,7 @@ export default function LiveSessionComposer({ status, activity, activityExtra, d
             <span className="hidden sm:inline">{interrupting ? '中止中…' : '中止'}</span>
           </button>
         )}
-        <button type="button" onClick={() => void submit()} disabled={(!text.trim() && pendingImages.length === 0 && pendingFiles.length === 0 && (quotes?.length ?? 0) === 0) || sending || !!action || disabled} aria-label="发送" title="发送（Enter）" className="ml-1.5 flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] border-none bg-accent text-accent-fg transition hover:bg-accent-hover disabled:opacity-40">
+        <button type="button" onClick={() => void submit()} disabled={(!text.trim() && !voicePending && pendingImages.length === 0 && pendingFiles.length === 0 && (quotes?.length ?? 0) === 0) || sending || !!action || disabled} aria-label="发送" title={voicePending ? '发送（会先结束语音输入）' : '发送（Enter）'} className="ml-1.5 flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] border-none bg-accent text-accent-fg transition hover:bg-accent-hover disabled:opacity-40">
           {sending ? <LineIcon name="refresh" className="h-4 w-4 animate-spin" /> : <LineIcon name="sendUp" />}
         </button>
         </div>

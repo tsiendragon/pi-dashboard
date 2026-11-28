@@ -48,13 +48,13 @@ describe('App routing', () => {
     expect(screen.getAllByText('System').length).toBeGreaterThanOrEqual(1)
   })
 
-  it('renders PI DASH branding', () => {
+  it('renders Pi Dashboard branding', () => {
     renderWithProviders(<App />, { route: '/chat' })
-    expect(screen.getByText('PI DASH')).toBeInTheDocument()
+    expect(screen.getByAltText('Pi Dashboard')).toBeInTheDocument()
   })
 
-  it('renders health indicator', () => {
+  it('renders the primary navigation', () => {
     renderWithProviders(<App />, { route: '/chat' })
-    expect(screen.getByText('Health')).toBeInTheDocument()
+    expect(screen.getAllByText('Live Pi').length).toBeGreaterThan(0)
   })
 })

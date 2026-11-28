@@ -1,12 +1,13 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import FullContentModal from '../../components/FullContentModal'
+import { ConversationCommentedContent } from '../../components/ConversationComments'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import LineIcon from '../../components/LineIcon'
 import CommandDetailDialog, { type CommandDetail } from './CommandDetailDialog'
 import { formatCommandElapsed } from './LiveCommandChips'
 
 export type ActivityStepStatus = 'pending' | 'running' | 'done' | 'error' | 'blocked'
-export type ActivityStatus = 'pending' | 'running' | 'done' | 'incomplete'
+export type ActivityStatus = 'pending' | 'running' | 'done' | 'incomplete' | 'blocked'
 
 /** 命令类步骤的完整信息：展开详情、以及前台运行中的「转后台」都要用。 */
 export interface ActivityCommand {
@@ -73,6 +74,29 @@ export interface ActivityImage {
   mimeType: string
 }
 
+/** 一次模型请求失败；连续同因的失败合并成一条，不把卡片刷满。 */
+export interface ActivityError {
+  id: string
+  /** 代表原文（最近一次）。 */
+  message: string
+  /** 合并了几次失败。 */
+  count: number
+  /** 每次失败的时间与原文，供弹窗逐条读。 */
+  occurrences: Array<{ at?: string; message: string }>
+  firstAt?: string
+  lastAt?: string
+  /** 合并判重用（毫秒时间戳）。 */
+  lastAtMs?: number
+  entryIndex: number
+}
+
+/** 用户请求原文：标题是压成一行并截断过的版本，只有它能回答「我当初到底要求了什么」。 */
+export interface UserRequestText {
+  text: string
+  /** 会话条目 id；留给以后从弹窗里引用时定位出处。 */
+  entryId?: string
+}
+
 export interface LiveActivity {
   id: string
   title: string
@@ -89,6 +113,10 @@ export interface LiveActivity {
   queuedInputs?: string[]
   /** 引用 / 批注追问，按发生顺序并入本活动。 */
   followUps?: ActivityFollowUp[]
+  /** 模型请求失败（合并后）。报错不是「步骤」也不是「回复」，单独一栏。 */
+  errors?: ActivityError[]
+  /** 用户请求原文；标题放不下的部分只能从这里读到。纯图片请求没有正文，不设这个字段。 */
+  request?: UserRequestText
 }
 
 const REPLY_KIND: Record<ActivityReplyKind, string> = {
@@ -111,6 +139,7 @@ const ACTIVITY_STATUS: Record<ActivityStatus, { label: string; className: string
   running: { label: '进行中', className: 'bg-accent-subtle text-accent' },
   done: { label: '已完成', className: 'bg-ok-subtle text-ok' },
   incomplete: { label: '未完成', className: 'bg-warn-subtle text-warn' },
+  blocked: { label: '受阻', className: 'bg-danger-subtle text-danger' },
 }
 
 const STEP_STATUS: Record<ActivityStepStatus, { icon: string; label: string; className: string }> = {
@@ -235,7 +264,9 @@ function StepList({ steps, numbered, className, onFileOpen, onCommandOpen, onMov
  * 活动视图里的正文也必须带上这两个标记，否则选中文字后不会出现「引用 / 批注」。
  */
 function QuoteAnchor({ entryId, className, children }: { entryId?: string; className: string; children: React.ReactNode }) {
-  return <div className={className} data-msg-anchor="" data-msg-role="assistant" data-msg-id={entryId}>{children}</div>
+  return <div className={className} data-msg-anchor="" data-msg-role="assistant" data-msg-id={entryId}>
+    <ConversationCommentedContent entryId={entryId} role="assistant">{children}</ConversationCommentedContent>
+  </div>
 }
 
 /** 正文超过这个量就值得单独展开，不必整块铺满一屏。 */
@@ -244,6 +275,51 @@ const USER_SOURCES = new Set(['用户请求', '最近用户请求'])
 
 const REPLY_PREVIEW_LINES = 12
 const REPLY_PREVIEW_CHARS = 1_200
+
+/**
+ * 用户请求标题：一行放不下就截断，被截断时右侧给一个「全文」入口，标题本身也可点开。
+ *
+ * 两层判据：原文与标题不一致（被压成一行或被截断），或者这一行实际没放下（窄屏、长英文串）。
+ * 两层都不成立说明短请求一眼看完，不必挂多余按钮。
+ */
+function UserRequestTitle({ activity, emphasis, onOpen }: {
+  activity: LiveActivity
+  emphasis: boolean
+  onOpen: () => void
+}) {
+  const titleRef = useRef<HTMLHeadingElement>(null)
+  const [overflowing, setOverflowing] = useState(false)
+  const request = activity.request
+  const croppedByText = Boolean(request && request.text !== activity.title)
+  useLayoutEffect(() => {
+    const node = titleRef.current
+    if (!node) return
+    const measure = (): void => setOverflowing(node.scrollWidth > node.clientWidth + 1)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [activity.title, request?.text])
+  const openable = Boolean(request) && (croppedByText || overflowing)
+  return (
+    <>
+      <h2
+        ref={titleRef}
+        onClick={openable ? onOpen : undefined}
+        title={openable ? '点击查看完整请求' : activity.title}
+        className={`min-w-0 flex-1 truncate text-title font-semibold ${emphasis ? 'text-aim' : 'text-text-strong'}${openable ? ' cursor-pointer hover:underline' : ''}`}
+      >{activity.title}</h2>
+      {openable && request && <button
+        type="button"
+        onClick={onOpen}
+        aria-label="查看完整用户请求"
+        title="在独立窗口里读完整请求"
+        className="flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border-strong bg-bg-elevated px-1.5 text-2xs leading-[18px] text-muted-strong hover:border-aim hover:bg-aim-subtle hover:text-aim"
+      >全文<span className="hidden font-mono text-[10px] text-muted sm:inline">{request.text.length.toLocaleString()} 字符</span></button>}
+    </>
+  )
+}
 
 function replyLineCount(reply: ActivityReply): number {
   return reply.text.split('\n').length
@@ -258,7 +334,7 @@ function ActivityReplyBody({ reply, onFileOpen, expanded }: { reply: ActivityRep
   const long = replyIsLong(reply)
   const visible = long && !expanded ? lines.slice(0, REPLY_PREVIEW_LINES).join('\n').slice(0, REPLY_PREVIEW_CHARS) : reply.text
   return (
-    <QuoteAnchor entryId={reply.entryId} className={`min-w-0 text-xs text-text [&_h1]:my-1 [&_h1]:text-sm [&_h2]:my-1 [&_h2]:text-xs [&_h3]:my-1 [&_h3]:text-xs [&_li]:text-xs [&_li]:leading-[17px] [&_ol]:my-0.5 [&_p]:my-0.5 [&_p]:text-xs [&_p]:leading-[17px] [&_code]:text-[11px] [&_ul]:my-0.5 ${long && !expanded ? 'relative max-h-[180px] overflow-hidden' : ''}`}>
+    <QuoteAnchor entryId={reply.entryId ?? `assistant:${reply.entryIndex}`} className={`min-w-0 text-xs text-text [&_h1]:my-1 [&_h1]:text-sm [&_h2]:my-1 [&_h2]:text-xs [&_h3]:my-1 [&_h3]:text-xs [&_li]:text-xs [&_li]:leading-[17px] [&_ol]:my-0.5 [&_p]:my-0.5 [&_p]:text-xs [&_p]:leading-[17px] [&_code]:text-[11px] [&_ul]:my-0.5 ${long && !expanded ? 'relative max-h-[180px] overflow-hidden' : ''}`}>
       {/* 活动视图里不提供 raw 切换：那一行只占高度，正文本身已经是可读的。 */}
       <MarkdownRenderer content={visible} onFileOpen={onFileOpen} showRaw={false} />
       {long && !expanded && <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-bg to-transparent" />}
@@ -322,6 +398,21 @@ function shortTime(value?: string): string {
   return match ? match[1]! : value
 }
 
+/** 错误要精确到秒：连发的几次失败在分钟粒度上看起来完全一样。 */
+function errorTime(value?: string): string {
+  if (!value) return ''
+  const match = /(\d{1,2}:\d{2}:\d{2})\s*$/.exec(value)
+  return match ? match[1]! : shortTime(value)
+}
+
+/** 详情弹窗正文：每次失败一组「第 N 次 · 时间 + 原文」，原文用等宽块保住换行。 */
+function errorDetailText(error: ActivityError): string {
+  return error.occurrences.map((item, index) => {
+    const when = item.at ? ` · ${errorTime(item.at)}` : ''
+    return `**第 ${index + 1} 次${when}**\n\n\`\`\`text\n${item.message}\n\`\`\``
+  }).join('\n\n')
+}
+
 function sourceChip(sourceLabel: string): { className: string; icon?: 'clock' } {
   if (USER_SOURCES.has(sourceLabel)) return { className: 'bg-aim-subtle text-aim' }
   if (sourceLabel.includes('定时')) return { className: 'bg-clarify-subtle text-clarify', icon: 'clock' }
@@ -340,6 +431,8 @@ export default function ActivityTimeline({ activities, onFileOpen, onMoveToBackg
   const [expandedFollowUps, setExpandedFollowUps] = useState<Record<string, boolean>>({})
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({})
   const [readingReply, setReadingReply] = useState<ActivityReply | null>(null)
+  /** 长文本（用户请求 / 追问）的独立阅读窗口。 */
+  const [readingText, setReadingText] = useState<{ title: string; text: string; entryId?: string; role?: string } | null>(null)
   const [previewImage, setPreviewImage] = useState<{ src: string; alt: string } | null>(null)
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
 
@@ -433,7 +526,9 @@ export default function ActivityTimeline({ activities, onFileOpen, onMoveToBackg
           const hiddenSteps = Math.max(0, activity.steps.length - visibleSteps.length)
           // 回复与追问按真实发生顺序排在同一条时间线上，避免「先回再引」看起来像「先引再回」。
           const followUps = activity.followUps || []
-          const timeline: Array<{ key: string; entryIndex: number; reply?: ActivityReply; followUp?: ActivityFollowUp }> = [
+          const errors = activity.errors || []
+          const timeline: Array<{ key: string; entryIndex: number; reply?: ActivityReply; followUp?: ActivityFollowUp; error?: ActivityError }> = [
+            ...errors.map(item => ({ key: item.id, entryIndex: item.entryIndex, error: item })),
             ...followUps.map(item => ({ key: `follow-up-${item.id}`, entryIndex: item.entryIndex, followUp: item })),
             ...activity.replies.map(reply => ({ key: `reply-${reply.id}`, entryIndex: reply.entryIndex, reply })),
           ].sort((left, right) => left.entryIndex - right.entryIndex)
@@ -441,7 +536,9 @@ export default function ActivityTimeline({ activities, onFileOpen, onMoveToBackg
           const followUpCount = followUps.length
           const timelineLabel = replyCount > 0
             ? `Agent 回复${replyCount > 1 ? ` · ${replyCount} 条` : ''}`
-            : `引用 / 批注追问${followUpCount > 1 ? ` · ${followUpCount} 条` : ''}`
+            : followUpCount > 0
+              ? `引用 / 批注追问${followUpCount > 1 ? ` · ${followUpCount} 条` : ''}`
+              : '异常'
           const timelineExtra = replyCount > 0 && followUpCount > 0
             ? `引用 / 批注追问${followUpCount > 1 ? ` · ${followUpCount} 条` : ''}（并入本活动，不另开一个）`
             : replyCount === 0 && followUpCount > 0 ? '（并入本活动，不另开一个）' : undefined
@@ -455,7 +552,13 @@ export default function ActivityTimeline({ activities, onFileOpen, onMoveToBackg
                 {activity.startedAt && <time className="shrink-0 font-mono" title={activity.startedAt}>{shortTime(activity.startedAt)}</time>}
                 <span className={`ml-auto shrink-0 rounded-full px-2 leading-[18px] font-medium ${activityStatus.className}`}><span>{activityStatus.label}</span>{activity.steps.length > 0 && <span className="font-mono"> · {doneSteps}/{activity.steps.length}</span>}</span>
               </div>
-              <h2 className={`mt-1 truncate text-title font-semibold ${USER_SOURCES.has(activity.sourceLabel) ? 'text-aim' : 'text-text-strong'}`} title={activity.title}>{activity.title}</h2>
+              <div className="mt-1 flex min-w-0 items-start gap-2">
+                <UserRequestTitle
+                  activity={activity}
+                  emphasis={USER_SOURCES.has(activity.sourceLabel)}
+                  onOpen={() => setReadingText({ title: '用户请求全文', text: activity.request?.text || '', entryId: activity.request?.entryId ?? `request:${activity.id}`, role: 'user' })}
+                />
+              </div>
               {activity.lastSummary && <div className="mt-0.5 truncate text-meta text-muted" title={activity.lastSummary}>{activity.lastSummary}</div>}
               {(activity.images?.length || 0) > 0 && <div className="mt-1.5 flex flex-wrap gap-2" aria-label="用户发送的图片">
                 {activity.images!.map((image, imageIndex) => {
@@ -476,7 +579,7 @@ export default function ActivityTimeline({ activities, onFileOpen, onMoveToBackg
               </div>}
 
               {activity.steps.length === 0
-                ? <p className="mt-1 text-meta text-muted">尚无可确认的执行步骤</p>
+                ? <p className="mt-1 text-meta text-muted">{activity.errors?.length ? '这条请求没有得到任何回复' : '尚无可确认的执行步骤'}</p>
                 : <StepList steps={visibleSteps} numbered={false} className="-mx-1.5 mt-1.5 space-y-px" onFileOpen={onFileOpen} onCommandOpen={setCommandStep} onMoveToBackground={moveToBackground} canMove={canMoveToBackground} />}
                 {activity.status === 'running' && activity.steps.length > 0 && <div className="mt-1.5 h-[3px] overflow-hidden rounded-full bg-bg-elevated"><i className="block h-full rounded-full bg-accent transition-all" style={{ width: `${Math.round(doneSteps / activity.steps.length * 100)}%` }} /></div>}
                 {activity.steps.length > 5 && <button
@@ -489,7 +592,7 @@ export default function ActivityTimeline({ activities, onFileOpen, onMoveToBackg
                 <div className="text-2xs font-semibold text-accent">Agent 计划</div>
                 {planLines(activity.plan).map((line, lineIndex) => (
                   <div key={`plan-line-${lineIndex}`}>
-                    <QuoteAnchor entryId={line.entryId} className="mt-0.5 line-clamp-4 whitespace-pre-wrap break-words text-2xs leading-5 text-text">
+                    <QuoteAnchor entryId={line.entryId ?? `assistant:${line.entryIndex}`} className="mt-0.5 line-clamp-4 whitespace-pre-wrap break-words text-2xs leading-5 text-text">
                       <span title={line.text}>{line.text}</span>
                     </QuoteAnchor>
                     <RelatedNote related={line.related} />
@@ -505,6 +608,31 @@ export default function ActivityTimeline({ activities, onFileOpen, onMoveToBackg
                   <span className="ml-auto shrink-0 font-normal text-muted">按发生顺序</span>
                 </div>
                 {timeline.map(entry => {
+                  if (entry.error) {
+                    const error = entry.error
+                    const times = error.count > 1 && error.firstAt && error.lastAt
+                      ? `${errorTime(error.firstAt)} – ${errorTime(error.lastAt)}`
+                      : error.lastAt ? errorTime(error.lastAt) : ''
+                    return (
+                      <div key={entry.key} className="rounded-md border border-danger/40 bg-danger-subtle px-2 py-1">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-2xs text-danger">
+                          <span className="shrink-0 font-semibold">⚠️ 模型请求失败</span>
+                          {error.count > 1 && <span className="shrink-0 rounded-full bg-danger/15 px-1.5 font-mono">{`×${error.count}`}</span>}
+                          {times && <span className="shrink-0 font-mono font-normal text-muted-strong">{times}</span>}
+                          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setReadingText({ title: '模型请求失败详情', text: errorDetailText(error) })}
+                              title="在独立窗口里看每一次失败的原文"
+                              className="cursor-pointer border-0 bg-transparent p-0 text-2xs text-danger hover:underline"
+                            >{error.count > 1 ? '查看全部' : '详情'}</button>
+                            <span className="font-mono font-normal">{error.count} 次</span>
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate font-mono text-2xs text-muted-strong" title={error.message}>{error.message}</p>
+                      </div>
+                    )
+                  }
                   if (entry.reply) {
                     const reply = entry.reply
                     const open = expandedReplies[reply.id] === true
@@ -542,7 +670,15 @@ export default function ActivityTimeline({ activities, onFileOpen, onMoveToBackg
                       <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted">
                         <span className="shrink-0 rounded bg-accent-subtle px-1.5 text-accent">{FOLLOW_UP_KIND[followUp.kind]}</span>
                         {followUp.queued && <span className="shrink-0 text-warn">排队中，等 Pi 接手</span>}
-                        <span className="ml-auto shrink-0 font-mono">{followUp.text.length.toLocaleString()} 字符</span>
+                        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                          {followUpIsLong(followUp.text) && <button
+                            type="button"
+                            onClick={() => setReadingText({ title: `${FOLLOW_UP_KIND[followUp.kind]}全文`, text: followUp.text, entryId: followUp.id, role: 'user' })}
+                            title="在独立窗口里读全文"
+                            className="cursor-pointer border-0 bg-transparent p-0 text-2xs text-muted hover:text-accent hover:underline"
+                          >弹窗阅读</button>}
+                          <span className="font-mono">{followUp.text.length.toLocaleString()} 字符</span>
+                        </span>
                       </div>
                       <p className={`mt-0.5 whitespace-pre-wrap break-words text-2xs text-accent ${followUpOpen ? '' : 'line-clamp-3'}`} title={followUp.text}>{followUp.text}</p>
                       {followUpIsLong(followUp.text) && <button
@@ -564,7 +700,17 @@ export default function ActivityTimeline({ activities, onFileOpen, onMoveToBackg
         const detail = commandDetail(commandStep)
         return detail ? <CommandDetailDialog detail={detail} onClose={() => setCommandStep(undefined)} /> : null
       })()}
-      {readingReply && <FullContentModal content={readingReply.text} meta={`${replyLineCount(readingReply)} 行`} onFileOpen={onFileOpen} showRaw={false} onClose={() => setReadingReply(null)} />}
+      {readingReply && <FullContentModal content={readingReply.text} meta={`${replyLineCount(readingReply)} 行`} onFileOpen={onFileOpen} showRaw={false} anchorRole="assistant" anchorEntryId={readingReply.entryId ?? `assistant:${readingReply.entryIndex}`} onClose={() => setReadingReply(null)} />}
+      {readingText && <FullContentModal
+        title={readingText.title}
+        content={readingText.text}
+        meta={`${readingText.text.split('\n').length} 行 · ${readingText.text.length.toLocaleString()} 字符`}
+        onFileOpen={onFileOpen}
+        showRaw={false}
+        anchorRole={readingText.role}
+        anchorEntryId={readingText.entryId}
+        onClose={() => setReadingText(null)}
+      />}
       {previewImage && <div
         role="dialog"
         aria-modal="true"

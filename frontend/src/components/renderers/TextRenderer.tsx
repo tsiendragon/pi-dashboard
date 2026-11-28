@@ -39,6 +39,7 @@ hljs.registerLanguage('markdown', markdown)
 hljs.registerLanguage('md', markdown)
 import DOMPurify from 'dompurify'
 import MarkdownRenderer from '../MarkdownRenderer'
+import CommentedContent from '../CommentedContent'
 import { VoiceInputButton } from '../VoiceInputButton'
 import type { Comment } from '../../hooks/usePanelState'
 import { describeCommentTarget } from '../../utils/reviewComments'
@@ -198,6 +199,7 @@ export default function TextRenderer({ content, filePath, mode, lineNums, onChan
   const lang = langFor(ext)
   const displayContent = isMarkdown ? content : wrapCode(content, ext)
   const hasComments = comments.length > 0
+  const markerComments = onEditComment && onDeleteComment ? comments : []
 
   // Preserve scroll position across comment add/edit/delete re-renders
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -239,24 +241,24 @@ export default function TextRenderer({ content, filePath, mode, lineNums, onChan
   }
 
   // Markdown preview with comments: chunk-based rendering
-  if (hasComments && isMarkdown) {
-    const lines = content.split('\n')
-    const commentMap = buildCommentMap(comments)
-    const breakpoints = [...commentMap.keys()].sort((a, b) => a - b)
-    const elements: JSX.Element[] = []
-    let start = 0
-
-    for (const bp of breakpoints) {
-      const lineIdx = Math.min(bp, lines.length)
-      const chunk = lines.slice(start, lineIdx).join('\n')
-      if (chunk.trim()) elements.push(<MarkdownRenderer key={`md-${start}`} content={chunk} baseFilePath={filePath} />)
-      for (const c of commentMap.get(bp)!) elements.push(<InlineCommentWidget key={c.id} comment={c} onEdit={onEditComment} onDelete={onDeleteComment} />)
-      start = lineIdx
-    }
-    const remaining = lines.slice(start).join('\n')
-    if (remaining.trim()) elements.push(<MarkdownRenderer key={`md-${start}`} content={remaining} baseFilePath={filePath} />)
-
-    return <div ref={scrollRef} className="msg-content text-sm leading-relaxed h-full overflow-auto" onScroll={onScroll}>{elements}</div>
+  if (isMarkdown) {
+    return (
+      <div ref={scrollRef} className="w-full h-full overflow-auto" onScroll={onScroll}>
+        <div className="msg-content text-sm leading-relaxed">
+          <CommentedContent
+            comments={markerComments}
+            onEdit={(id, text) => onEditComment?.(id, text)}
+            onDelete={id => onDeleteComment?.(id)}
+            sourceText={content}
+          >
+            <MarkdownRenderer content={content} baseFilePath={filePath} />
+          </CommentedContent>
+        </div>
+        {hasComments && <div data-quote-ui className="mt-2 space-y-1">
+          {comments.map(comment => <InlineCommentWidget key={comment.id} comment={comment} onEdit={onEditComment} onDelete={onDeleteComment} />)}
+        </div>}
+      </div>
+    )
   }
 
   // No comments — render normally

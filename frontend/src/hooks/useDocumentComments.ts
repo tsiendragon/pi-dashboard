@@ -4,7 +4,7 @@ import { loadCurrentFileVersion, loadFileComments, saveFileComments } from '../a
 
 export interface DocumentComments {
   comments: Comment[]
-  addComment: (startLine: number, endLine: number, content: string, quote?: string) => void
+  addComment: (startLine: number, endLine: number, content: string, quote?: string, occurrence?: number) => void
   editComment: (id: string, content: string) => void
   deleteComment: (id: string) => void
   removeComments: (ids: string[]) => void
@@ -35,13 +35,14 @@ export function useDocumentComments(filePath: string | null): DocumentComments {
     void saveFileComments(filePath, next).catch(error => console.warn('[file-comments] save failed', error))
   }, [filePath])
 
-  const addComment = useCallback((startLine: number, endLine: number, content: string, quote?: string) => {
+  const addComment = useCallback((startLine: number, endLine: number, content: string, quote?: string, occurrence?: number) => {
     const comment: Comment = {
       id: crypto.randomUUID(),
       startLine,
       endLine,
       content,
       ...(quote ? { quote } : {}),
+      ...(occurrence === undefined ? {} : { occurrence }),
       version: versionRef.current,
       createdAt: new Date().toISOString(),
     }

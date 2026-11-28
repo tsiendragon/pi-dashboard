@@ -621,7 +621,7 @@ function ModelListTab() {
             className="w-full resize-y rounded-md border border-border bg-bg-elevated p-3 font-mono text-body-s text-text outline-none focus-ring"
             value={(settings.enabledModels || []).join('\n')}
             onChange={event => save({ ...settings, enabledModels: event.target.value.split('\n').map(line => line.trim()).filter(Boolean) })}
-            placeholder="anthropic/*&#10;dashscope/kimi-k3:xhigh"
+            placeholder="provider-a/*&#10;provider-b/model-x:high"
             spellCheck={false}
           />
         </details>
@@ -1272,25 +1272,46 @@ const LARK_BTN_SM = 'px-2 py-1 rounded text-meta border border-border text-muted
 
 interface LarkAccountPublic { id: string; name: string; appId: string; domain: string; appSecretMasked: string; createdAt: string }
 const LARK_DOMAIN_LABELS: Record<string, string> = { feishu: '飞书', lark: 'Lark 国际' }
-interface LarkAccountsPayload { activeId: string | null; accounts: LarkAccountPublic[]; allowedUserIds?: string[] }
+interface LarkAccountsPayload { activeId: string | null; accounts: LarkAccountPublic[]; allowedUserIds?: string[]; enabled?: boolean }
+interface LarkStatusPayload { enabled: boolean; running: boolean; pid: number | null }
+/** Why the switch refused to start the gateway, in plain words. */
+const LARK_SWITCH_ERRORS: Record<string, string> = {
+  no_active_account: '没有可用账号（先在下方添加 App ID / Secret）',
+  enabled_required: '请求缺少开关参数',
+}
 
 function LarkTab() {
   const [payload, setPayload] = useState<LarkAccountsPayload | null>(null)
+  const [status, setStatus] = useState<LarkStatusPayload | null>(null)
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null)
   const [form, setForm] = useState<{ id?: string; name: string; appId: string; appSecret: string; domain: 'feishu' | 'lark' }>({ name: '', appId: '', appSecret: '', domain: 'feishu' })
   const [busy, setBusy] = useState(false)
   const [allowedText, setAllowedText] = useState('')
+
+  const loadStatus = useCallback(async () => {
+    try {
+      setStatus((await fetch('/api/lark/status').then(j)) as LarkStatusPayload)
+    } catch {
+      /* the accounts payload already carries `enabled`; the pid line is a nicety */
+    }
+  }, [])
 
   const load = useCallback(async () => {
     try {
       const data = (await fetch('/api/lark/accounts').then(j)) as LarkAccountsPayload
       setPayload(data)
       setAllowedText((data.allowedUserIds || []).join('\n'))
+      await loadStatus()
     } catch {
       setFeedback({ type: 'err', msg: '加载失败' })
     }
-  }, [])
+  }, [loadStatus])
   useEffect(() => { void load() }, [load])
+  // The gateway is a separate process, so the panel polls: a crash must show up here.
+  useEffect(() => {
+    const timer = setInterval(() => { void loadStatus() }, 5000)
+    return () => clearInterval(timer)
+  }, [loadStatus])
 
   const notify = (value: { type: 'ok' | 'err'; msg: string }) => {
     setFeedback(value)
@@ -1346,9 +1367,58 @@ function LarkTab() {
     }
   }
 
+  /** Start/stop the background gateway process; the switch is the single source of truth. */
+  const toggleGateway = async (next: boolean) => {
+    setBusy(true)
+    try {
+      const result = (await fetch('/api/lark/enabled', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: next }),
+      }).then(j)) as { ok?: boolean; error?: string; running?: boolean; pid?: number | null }
+      await loadStatus()
+      if (result.ok) notify({ type: 'ok', msg: next ? '已开启，网关已启动' : '已关闭，网关已停止' })
+      else
+        notify({
+          type: 'err',
+          msg: next
+            ? `开启失败：${LARK_SWITCH_ERRORS[result.error || ''] || result.error || '未知原因'}`
+            : `关闭失败：${result.error || '未知原因'}`,
+        })
+    } catch {
+      notify({ type: 'err', msg: '请求失败' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="space-y-4">
       <Feedback feedback={feedback} />
+
+      <Card>
+        <CardTitle>
+          机器人运行开关
+          <InfoTip text="关闭 = 立即停掉后台网关进程，重启 dashboard 也不会自动拉起；打开 = 立即启动并连上飞书/Lark。开关状态写在账号配置里，启动脚本和保活脚本都遵守它。" />
+        </CardTitle>
+        <Toggle
+          label={status?.enabled === false ? '已关闭（机器人不收发消息）' : '已开启（机器人在收发消息）'}
+          hint={
+            !status
+              ? '读取状态中…'
+              : status.running
+                ? `网关进程运行中 · pid ${status.pid ?? '?'}`
+                : '网关进程未运行'
+          }
+          checked={status?.enabled !== false}
+          onChange={value => void toggleGateway(value)}
+        />
+        {status && status.enabled && !status.running && (
+          <div className="text-meta text-muted">
+            已开启但进程还没起来：可能正在启动（约 10 秒），或启动失败——日志见 ~/.pi/logs/lark-gateway.log
+          </div>
+        )}
+      </Card>
 
       <Card>
         <CardTitle>

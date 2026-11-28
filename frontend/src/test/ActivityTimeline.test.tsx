@@ -275,6 +275,135 @@ describe('ActivityTimeline', () => {
     expect(onFileOpen).toHaveBeenCalledWith('/repo/v1.yaml')
   })
 
+  it('opens the full user request in a reader window when the title is cropped', () => {
+    const request = [
+      '帮我分析一下中国的 ID drivers 的通过率 是不是真的是 0%',
+      '-- CHN 身份证 / 驾照 线上供应商通过率核查',
+      '-- 口径与我们离线评测一致：',
+      '· 表：example_db.example_vendor_record（供应商记录快照）',
+    ].join('\n')
+    render(<ActivityTimeline activities={[{
+      id: 'activity-1',
+      title: '帮我分析一下中国的 ID drivers 的通过率 是不是真的是 0% -- CHN 身份证 / 驾照 线上供应商通过率核…',
+      sourceLabel: '用户请求',
+      status: 'running',
+      steps: [],
+      replies: [],
+      request: { text: request, entryId: 'entry-1' },
+    }]} />)
+
+    // 标题本身也是入口，被截断时看得出来能点。
+    const heading = screen.getByRole('heading')
+    expect(heading.className).toContain('cursor-pointer')
+
+    fireEvent.click(screen.getByRole('button', { name: '查看完整用户请求' }))
+    const dialog = screen.getByRole('dialog', { name: '用户请求全文' })
+    // 弹窗里读得到标题被截掉的部分，而且是原文分行，不是压成一行。
+    expect(within(dialog).getByText(/线上供应商通过率核查/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/供应商记录快照/)).toBeInTheDocument()
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: '用户请求全文' })).toBeNull()
+  })
+
+  it('keeps the request reader off when the whole request already fits on one line', () => {
+    render(<ActivityTimeline activities={[{
+      id: 'activity-1',
+      title: '把阈值改成 0.82 再跑一遍',
+      sourceLabel: '用户请求',
+      status: 'done',
+      steps: [],
+      replies: [],
+      request: { text: '把阈值改成 0.82 再跑一遍' },
+    }]} />)
+
+    expect(screen.queryByRole('button', { name: '查看完整用户请求' })).toBeNull()
+    expect(screen.getByRole('heading').className).not.toContain('cursor-pointer')
+  })
+
+  it('reads a long follow-up in the same reader window', () => {
+    const text = [
+      '把 pt 换成最近 7 天，另外这两个口径要分开算：',
+      '1. 身份证按 document_type in (\'ID_CARD\') 过滤后再算一次通过率；',
+      '2. 驾照要把 DRIVING_LICENCE / DRIVERS_LICENSE 两种拼写都算进来；',
+      '3. 两个口径都按天出，最后给一张对比表。',
+    ].join('\n')
+    render(<ActivityTimeline activities={[{
+      id: 'activity-1',
+      title: '再补一张对比表给我',
+      sourceLabel: '用户请求',
+      status: 'running',
+      steps: [],
+      replies: [],
+      followUps: [{ id: 'follow-up-2', kind: 'comment', text, entryIndex: 2 }],
+    }]} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '弹窗阅读' }))
+    expect(screen.getByRole('dialog', { name: '批注全文' })).toBeInTheDocument()
+  })
+
+  it('shows model request failures merged into one line and marks the activity blocked', () => {
+    render(<ActivityTimeline activities={[{
+      id: 'activity-1',
+      title: '帮我分析一下通过率',
+      sourceLabel: '用户请求',
+      status: 'blocked',
+      steps: [],
+      replies: [],
+      errors: [{
+        id: 'error-1',
+        message: '429 status code (no body)',
+        count: 4,
+        occurrences: [
+          { at: '2026-11-02 14:58:41', message: '429 status code (no body)' },
+          { at: '2026-11-02 14:58:43', message: '429 status code (no body)' },
+          { at: '2026-11-02 14:58:47', message: '429 status code (no body)' },
+          { at: '2026-11-02 14:58:55', message: '429 status code (no body)' },
+        ],
+        firstAt: '2026-11-02 14:58:41',
+        lastAt: '2026-11-02 14:58:55',
+        entryIndex: 6,
+      }],
+    }]} />)
+
+    const card = screen.getByRole('article')
+    expect(within(card).getByText('受阻')).toBeInTheDocument()
+    expect(within(card).getByText('×4')).toBeInTheDocument()
+    expect(within(card).getByText('14:58:41 – 14:58:55')).toBeInTheDocument()
+    // 空正文的请求不再说「尚无可确认的执行步骤」，而是明确说没拿到回复。
+    expect(within(card).getByText('这条请求没有得到任何回复')).toBeInTheDocument()
+
+    fireEvent.click(within(card).getByRole('button', { name: '查看全部' }))
+    const dialog = screen.getByRole('dialog', { name: '模型请求失败详情' })
+    expect(within(dialog).getByText(/第 1 次 · 14:58:41/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/第 4 次 · 14:58:55/)).toBeInTheDocument()
+  })
+
+  it('uses a single error row with a detail link when only one attempt failed', () => {
+    render(<ActivityTimeline activities={[{
+      id: 'activity-1',
+      title: '把阈值改成 0.82 再跑一遍',
+      sourceLabel: '用户请求',
+      status: 'blocked',
+      steps: [],
+      replies: [],
+      errors: [{
+        id: 'error-1',
+        message: 'timeout: request did not complete within 600s',
+        count: 1,
+        occurrences: [{ at: '2026-11-02 15:12:08', message: 'timeout: request did not complete within 600s' }],
+        firstAt: '2026-11-02 15:12:08',
+        lastAt: '2026-11-02 15:12:08',
+        entryIndex: 3,
+      }],
+    }]} />)
+
+    const card = screen.getByRole('article')
+    expect(within(card).queryByText(/×/)).toBeNull()
+    fireEvent.click(within(card).getByRole('button', { name: '详情' }))
+    expect(screen.getByRole('dialog', { name: '模型请求失败详情' })).toBeInTheDocument()
+  })
+
   it('merges consecutive bare activities with the same title into one expandable row', () => {
     const bare = (id: string, time: string) => ({ id, title: '继续目标', sourceLabel: '用户请求', startedAt: `2026-10-24 ${time}`, status: 'pending' as const, steps: [], replies: [] })
     render(<ActivityTimeline activities={[bare('a', '08:53:19'), bare('b', '09:13:19'), bare('c', '09:33:19')]} />)

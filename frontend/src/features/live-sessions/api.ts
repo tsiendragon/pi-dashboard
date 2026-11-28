@@ -1,5 +1,6 @@
 import type { LiveSessionAuditEntry, LiveSessionCommand, LiveSessionContextView, LiveSessionQueue, LiveSessionDetail, LiveSessionGroup, LiveSessionMeta, LiveSessionMetaPatch, LiveSessionModelOption, LiveSessionReloadResult, LiveSessionSummary, RepoCandidate } from '@shared/live-sessions'
 import type { SessionTreeGraph } from '@shared/session-tree'
+import type { CacheHitStats } from '@shared/usage'
 import type { CompactionMark } from './compactionWatch'
 
 export class LiveSessionApiError extends Error {
@@ -72,6 +73,13 @@ export const liveSessionApi = {
   repoCandidates: () => fetch('/api/live-sessions/repo-candidates', { credentials: 'same-origin' })
     .then(json<{ repos?: RepoCandidate[] }>)
     .then(result => Array.isArray(result.repos) ? result.repos : []),
+  /** ids are double-encoded: Express decodes the query once, the backend decodeURIComponent()s each comma-split id. */
+  cacheHit: (sessionIds: string[] = []) => fetch(
+    sessionIds.length > 0
+      ? `/api/usage/cache-hit?sessions=${sessionIds.map(id => encodeURIComponent(encodeURIComponent(id))).join(',')}`
+      : '/api/usage/cache-hit',
+    { credentials: 'same-origin' },
+  ).then(json<CacheHitStats>),
   listMeta: () => fetch('/api/live-session-meta', { credentials: 'same-origin' })
     .then(json<{ meta: Record<string, LiveSessionMeta> }>).then(result => result.meta),
   patchMeta: (processInstanceId: string, patch: LiveSessionMetaPatch) => fetch(`/api/live-sessions/${encodeURIComponent(processInstanceId)}/meta`, {

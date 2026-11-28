@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { useState } from 'react'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import FullContentModal from '../components/FullContentModal'
 import { SelectionQuoteMenu, QuoteCommentPopover } from '../components/SelectionQuoteMenu'
@@ -15,7 +16,12 @@ function fakeSelection(over: { text?: string; collapsed?: boolean; node?: Node |
     toString: () => over.text ?? '',
     anchorNode: node,
     focusNode: node,
-    getRangeAt: () => ({ startContainer: node, commonAncestorContainer: node, getBoundingClientRect: () => rect }),
+    getRangeAt: () => {
+      const range = document.createRange()
+      if (node) range.selectNodeContents(node)
+      Object.defineProperty(range, 'getBoundingClientRect', { value: () => rect })
+      return range
+    },
   }
 }
 
@@ -120,6 +126,33 @@ describe('SelectionQuoteMenu', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /批注/ }))
     expect(onQuote).toHaveBeenCalledWith(target)
     expect(onComment).toHaveBeenCalledWith(target)
+  })
+
+  it('portals the menu and comment editor to the body and saves a comment', () => {
+    const onSave = vi.fn()
+
+    function QuoteFlow() {
+      const [isCommenting, setIsCommenting] = useState(false)
+      return isCommenting
+        ? <QuoteCommentPopover target={target} onSave={onSave} onCancel={() => setIsCommenting(false)} />
+        : <SelectionQuoteMenu target={target} onQuote={() => {}} onComment={() => setIsCommenting(true)} />
+    }
+
+    render(<QuoteFlow />, { container: document.createElement('div') })
+    const menu = screen.getByRole('menu')
+    expect(menu.parentElement).toBe(document.body)
+    expect(menu).toHaveClass('z-[75]')
+    expect(menu).toHaveAttribute('data-quote-ui')
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /批注/ }))
+    const editor = screen.getByRole('dialog', { name: '批注选中的内容' })
+    expect(editor.parentElement).toBe(document.body)
+    expect(editor).toHaveClass('z-[76]')
+    expect(editor).toHaveAttribute('data-quote-ui')
+
+    fireEvent.change(screen.getByLabelText('批注内容'), { target: { value: '补充说明' } })
+    fireEvent.click(screen.getByRole('button', { name: '添加批注' }))
+    expect(onSave).toHaveBeenCalledWith('补充说明')
   })
 })
 

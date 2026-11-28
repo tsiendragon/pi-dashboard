@@ -24,7 +24,7 @@ describe('Review Integration — InlineComments', () => {
       { id: 'c2', startLine: 10, endLine: 15, content: 'Refactor this', version: 1, createdAt: '2026-04-14T11:00:00Z' },
     ]
     render(<InlineComments {...baseProps} comments={comments} currentVersion={1} />)
-    const btn = screen.getByRole('button', { name: /review comments/i })
+    const btn = screen.getByRole('button', { name: '检查并发送' })
     fireEvent.click(btn)
     expect(baseProps.onReviewComments).toHaveBeenCalledTimes(1)
   })
@@ -36,7 +36,7 @@ describe('Review Integration — InlineComments', () => {
     ]
     render(<InlineComments {...baseProps} comments={comments} currentVersion={1} />)
     // No comments for version 1 → nav bar not shown, so no button
-    expect(screen.queryByRole('button', { name: /review comments/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: '检查并发送' })).toBeNull()
   })
 
   // AC5 variant: button present but disabled when comments exist but all filtered out
@@ -45,7 +45,7 @@ describe('Review Integration — InlineComments', () => {
       { id: 'c1', startLine: 5, endLine: 5, content: 'Fix this', version: 1, createdAt: '2026-04-14T10:00:00Z' },
     ]
     render(<InlineComments {...baseProps} comments={comments} currentVersion={1} />)
-    const btn = screen.getByRole('button', { name: /review comments/i })
+    const btn = screen.getByRole('button', { name: '检查并发送' })
     expect(btn).toBeTruthy()
     expect(btn).not.toBeDisabled()
   })

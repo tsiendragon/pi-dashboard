@@ -18,6 +18,7 @@ export default memo(function InlineComments({ comments, onAdd, onEdit, onDelete,
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editValue, setEditValue] = useState('')
   const [navIndex, setNavIndex] = useState(0)
+  const [listExpanded, setListExpanded] = useState(false)
   const commentRefs = useRef<Map<string, HTMLDivElement>>(new Map())
 
   const filtered = currentVersion == null ? comments : comments.filter(c => c.version === currentVersion)
@@ -64,58 +65,85 @@ export default memo(function InlineComments({ comments, onAdd, onEdit, onDelete,
 
   return (
     <div className="flex flex-col gap-1">
-      {/* Navigation bar */}
       {filtered.length > 0 && (
-        <div className="flex items-center gap-2 px-2 py-1 bg-chrome border-b border-border text-2xs text-muted">
-          <span>{filtered.length} comment{filtered.length !== 1 ? 's' : ''}</span>
-          <div className="flex gap-1 ml-auto">
-            <button aria-label="previous comment" className="px-1 rounded hover:bg-bg-elevated cursor-pointer" onClick={navPrev}>↑</button>
-            <button aria-label="next comment" className="px-1 rounded hover:bg-bg-elevated cursor-pointer" onClick={navNext}>↓</button>
-            {onReviewComments && <button aria-label="Review Comments" className="px-2 py-0.5 rounded border border-accent text-accent text-2xs cursor-pointer hover:bg-accent-subtle ml-1" onClick={onReviewComments}>Review Comments</button>}
+        <div className="flex flex-wrap items-center gap-2 px-2 py-1 bg-chrome border-b border-border text-2xs text-muted">
+          <span className="shrink-0">{filtered.length} 条批注</span>
+          <div className="flex min-w-0 flex-wrap gap-1 ml-auto">
+            <button
+              type="button"
+              aria-expanded={listExpanded}
+              aria-controls="inline-comments-list"
+              className="px-2 py-0.5 rounded border border-border text-muted cursor-pointer hover:border-accent hover:text-accent"
+              onClick={() => setListExpanded(expanded => !expanded)}
+            >{listExpanded ? '收起列表' : '查看批注'}</button>
+            {onReviewComments && (
+              <button
+                type="button"
+                aria-label="检查并发送"
+                className="px-2 py-0.5 rounded border border-accent text-accent cursor-pointer hover:bg-accent-subtle"
+                onClick={onReviewComments}
+              >检查并发送</button>
+            )}
           </div>
         </div>
       )}
 
-      {/* Comment list */}
-      {filtered.map(c => (
+      {filtered.length > 0 && (
         <div
-          key={c.id}
-          data-comment-id={c.id}
-          ref={el => { if (el) commentRefs.current.set(c.id, el); else commentRefs.current.delete(c.id) }}
-          className="ml-4 pl-2 py-1 border-l-2 border-cyan-500 text-meta text-text bg-cyan-500/5"
+          id="inline-comments-list"
+          role="region"
+          aria-label="批注列表"
+          hidden={!listExpanded}
+          className="max-h-[min(20vh,12rem)] overflow-y-auto"
         >
-          {editingId === c.id ? (
-            <div className="flex flex-col gap-1">
-              <input
-                className="bg-bg border border-border rounded px-2 py-1 text-meta text-text outline-none"
-                value={editValue}
-                onChange={e => setEditValue(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setEditingId(null) } }}
-                autoFocus
-              />
-              <div className="flex flex-wrap items-center gap-1">
-                <VoiceInputButton onAppend={setEditValue} />
-                <button className="px-2 py-0.5 rounded border border-accent text-accent text-2xs cursor-pointer" onClick={handleSaveEdit}>Save</button>
-                <button className="px-2 py-0.5 rounded border border-border text-muted text-2xs cursor-pointer" onClick={() => setEditingId(null)}>Cancel</button>
+          {listExpanded && (
+            <>
+              <div className="flex items-center justify-end gap-1 px-2 py-1 text-2xs text-muted">
+                <button type="button" aria-label="previous comment" className="px-1 rounded hover:bg-bg-elevated cursor-pointer" onClick={navPrev}>↑</button>
+                <button type="button" aria-label="next comment" className="px-1 rounded hover:bg-bg-elevated cursor-pointer" onClick={navNext}>↓</button>
               </div>
+              {filtered.map(c => (
+            <div
+              key={c.id}
+              data-comment-id={c.id}
+              ref={el => { if (el) commentRefs.current.set(c.id, el); else commentRefs.current.delete(c.id) }}
+              className="ml-4 pl-2 py-1 border-l-2 border-cyan-500 text-meta text-text bg-cyan-500/5"
+            >
+              {editingId === c.id ? (
+                <div className="flex flex-col gap-1">
+                  <input
+                    className="bg-bg border border-border rounded px-2 py-1 text-meta text-text outline-none"
+                    value={editValue}
+                    onChange={e => setEditValue(e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setEditingId(null) } }}
+                    autoFocus
+                  />
+                  <div className="flex flex-wrap items-center gap-1">
+                    <VoiceInputButton onAppend={setEditValue} />
+                    <button type="button" className="px-2 py-0.5 rounded border border-accent text-accent text-2xs cursor-pointer" onClick={handleSaveEdit}>Save</button>
+                    <button type="button" className="px-2 py-0.5 rounded border border-border text-muted text-2xs cursor-pointer" onClick={() => setEditingId(null)}>Cancel</button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 break-words">
+                    <span>{c.content}</span>
+                    <span className="ml-2 text-2xs text-muted">v{c.version}</span>
+                    {c.quote && <div className="truncate text-2xs text-muted" title={c.quote}>“{c.quote}”</div>}
+                  </div>
+                  <div className="flex gap-1 shrink-0 opacity-0 group-hover:opacity-100 hover:opacity-100" style={{ opacity: 1 }}>
+                    <button type="button" aria-label={`edit comment ${c.id}`} data-action={`edit-${c.id}`} className="text-2xs text-muted hover:text-accent cursor-pointer" onClick={() => handleStartEdit(c)}>✎</button>
+                    <button type="button" aria-label={`delete comment ${c.id}`} data-action={`delete-${c.id}`} className="text-2xs text-muted hover:text-danger cursor-pointer" onClick={() => onDelete(c.id)}>✕</button>
+                  </div>
+                </div>
+              )}
             </div>
-          ) : (
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <span>{c.content}</span>
-                <span className="ml-2 text-2xs text-muted">v{c.version}</span>
-                {c.quote && <div className="truncate text-2xs text-muted" title={c.quote}>“{c.quote}”</div>}
-              </div>
-              <div className="flex gap-1 shrink-0 opacity-0 group-hover:opacity-100 hover:opacity-100" style={{ opacity: 1 }}>
-                <button data-action={`edit-${c.id}`} className="text-2xs text-muted hover:text-accent cursor-pointer" onClick={() => handleStartEdit(c)}>✎</button>
-                <button data-action={`delete-${c.id}`} className="text-2xs text-muted hover:text-danger cursor-pointer" onClick={() => onDelete(c.id)}>✕</button>
-              </div>
-            </div>
+              ))}
+            </>
           )}
         </div>
-      ))}
+      )}
 
-      {/* New comment input */}
       {activeInputRange != null && (
         <div className="ml-4 pl-2 py-1 border-l-2 border-cyan-400">
           <input
@@ -131,8 +159,8 @@ export default memo(function InlineComments({ comments, onAdd, onEdit, onDelete,
           />
           <div className="flex flex-wrap items-center gap-1 mt-1">
             <VoiceInputButton onAppend={setInputValue} />
-            <button className="px-2 py-0.5 rounded border border-accent text-accent text-2xs cursor-pointer" onClick={handleSaveNew}>Save</button>
-            <button className="px-2 py-0.5 rounded border border-border text-muted text-2xs cursor-pointer" onClick={onCancelInput}>Cancel</button>
+            <button type="button" className="px-2 py-0.5 rounded border border-accent text-accent text-2xs cursor-pointer" onClick={handleSaveNew}>Save</button>
+            <button type="button" className="px-2 py-0.5 rounded border border-border text-muted text-2xs cursor-pointer" onClick={onCancelInput}>Cancel</button>
           </div>
         </div>
       )}

@@ -250,7 +250,7 @@ describe('主管唯一弹窗', () => {
     renderAgent()
     const trigger = screen.getByRole('button', { name: '入口一' })
     trigger.focus(); fireEvent.click(trigger)
-    const dialog = screen.getByRole('dialog', { name: 'ts · 工作主管' })
+    const dialog = await screen.findByRole('dialog', { name: 'ts · 工作主管' })
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
     expect(dialog).toHaveClass('max-w-[960px]')
     const composer = screen.getByRole('textbox', { name: '给主管的消息' })

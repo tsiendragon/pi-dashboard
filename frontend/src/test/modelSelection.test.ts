@@ -4,14 +4,14 @@ import { modelSelectionPatterns, selectedModelIds } from '../utils/modelSelectio
 const models = [
   { provider: 'anthropic', id: 'claude-opus', name: 'Claude Opus' },
   { provider: 'anthropic', id: 'claude-sonnet', name: 'Claude Sonnet' },
-  { provider: 'dashscope', id: 'kimi-k3', name: 'Kimi K3' },
+  { provider: 'prov-a', id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro' },
 ]
 
 describe('modelSelection', () => {
   it('uses the dashboard defaults when there is no explicit allowlist', () => {
     expect(selectedModelIds(models, [], [models[0], models[2]])).toEqual(new Set([
       'anthropic/claude-opus',
-      'dashscope/kimi-k3',
+      'prov-a/kimi-k3.1-pro',
     ]))
   })
 

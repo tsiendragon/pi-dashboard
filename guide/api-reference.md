@@ -457,6 +457,38 @@ Stub — returns `{ "ok": true }`.
 
 Returns the Token Cost ledger report. Optional query parameters: `month=YYYY-MM` and `timezone=IANA timezone`.
 
+#### `GET /api/usage/cache-hit`
+
+Prompt-cache hit ratios for the Live Pi sidebar, streamed straight from the usage ledger (`PI_DASH_USAGE_DIR`) so it does not build the full `UsageReport` in memory.
+
+Optional query parameters:
+
+- `month=YYYY-MM` — the month reported in `monthHit` (defaults to the current month in the dashboard timezone). Anything else returns `400 invalid_usage_query`.
+- `sessions=<id,id,…>` — return only these pi `sessionId` entries. Absent, empty, or malformed (over 200 ids, or an id longer than 200 chars) falls back to every session with a record in the last 30 days.
+
+`global` and `monthHit` are always computed over the whole ledger; only the `sessions` map is trimmed. `partial: true` means the first background scan is still running — the numbers are real but incomplete. The sidebar displays only per-session latest and cumulative percentages; `global` and `monthHit` remain in the response for other views. `partial` does not affect sidebar display, but the client uses it to retry every 1.5 seconds up to 3 times before returning to 30-second polling.
+
+```json
+{
+  "global": { "cacheReadTokens": 14777490649, "promptTokens": 16326000000, "hitPercent": 90.51, "turns": 324862 },
+  "month": "2026-11",
+  "monthHit": { "cacheReadTokens": 14771515229, "promptTokens": 15568000000, "hitPercent": 94.91, "turns": 74298 },
+  "sessions": {
+    "01a220af-e43b-70f5-bc65-8d569a4b410c": {
+      "sessionId": "01a220af-e43b-70f5-bc65-8d569a4b410c",
+      "latest": { "cacheReadTokens": 29400, "promptTokens": 29540, "hitPercent": 99.53, "turns": 1 },
+      "cumulative": { "cacheReadTokens": 1155000, "promptTokens": 1200000, "hitPercent": 96.25, "turns": 93 },
+      "lastAt": 1795850000000
+    }
+  },
+  "generatedAt": 1795850000000,
+  "partial": false,
+  "scannedFiles": ["2026-08.jsonl", "2026-09.jsonl", "2026-10.jsonl", "2026-11.jsonl"]
+}
+```
+
+Hit ratio is `cacheRead ÷ (input + cacheRead + cacheWrite)`; a scope with zero prompt tokens reports `hitPercent: null`, never `0`.
+
 #### `GET /api/usage/limits`
 
 Returns the latest Codex and Claude Code 5-hour / weekly usage windows. Provider statuses are `available`, `unavailable`, or `error`; absent windows are not inferred. The server caches this provider snapshot for five minutes. Values are utilization percentages and reset timestamps, not token ceilings.

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { normalizeQuote } from '../utils/reviewComments'
+import { normalizeQuote, quoteOccurrenceBefore } from '../utils/reviewComments'
 
 /** Message rows mark themselves with this attribute so quotes can name their source. */
 export const MESSAGE_ANCHOR_ATTR = 'data-msg-anchor'
@@ -12,6 +12,8 @@ export interface SelectionTarget {
   text: string
   role?: string
   entryId?: string
+  /** Which matching sentence was selected within this message. */
+  occurrence?: number
   /** Viewport geometry of the selection, used to anchor the floating UI. */
   rect: { top: number; bottom: number; left: number; width: number }
 }
@@ -39,7 +41,11 @@ export function targetFromSelection(): SelectionTarget | null {
   if (!text) return null
   const range = selection.getRangeAt(0)
   const anchor = anchorOf(range.startContainer) ?? anchorOf(range.commonAncestorContainer)
-  if (!anchor) return null
+  if (!anchor || !anchor.contains(range.endContainer)) return null
+  const prefix = range.cloneRange()
+  prefix.selectNodeContents(anchor)
+  prefix.setEnd(range.startContainer, range.startOffset)
+  const occurrence = quoteOccurrenceBefore(prefix.toString(), text)
   let rect = { top: 0, bottom: 0, left: 0, width: 0 }
   try {
     const box = range.getBoundingClientRect()
@@ -50,6 +56,7 @@ export function targetFromSelection(): SelectionTarget | null {
   return {
     id: crypto.randomUUID(),
     text,
+    occurrence,
     role: anchor.getAttribute('data-msg-role') ?? undefined,
     entryId: anchor.getAttribute('data-msg-id') ?? undefined,
     rect,
@@ -72,7 +79,10 @@ export function useChatQuoteSelection() {
     })
   }, [])
 
-  const clear = useCallback(() => setSelection(null), [])
+  const clear = useCallback(() => {
+    window.getSelection()?.removeAllRanges()
+    setSelection(null)
+  }, [])
 
   useEffect(() => {
     const onSelectionChange = () => {

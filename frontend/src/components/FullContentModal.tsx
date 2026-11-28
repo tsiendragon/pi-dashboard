@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import MarkdownRenderer from './MarkdownRenderer'
+import { ConversationCommentedContent } from './ConversationComments'
 
 export interface FullContentModalProps {
   /** Header label of the window, e.g. 「完整内容」. */
@@ -14,6 +15,7 @@ export interface FullContentModalProps {
   showRaw?: boolean
   /** Role of the message being read, so a sentence quoted from the window names its source. */
   anchorRole?: string
+  anchorEntryId?: string
   onClose: () => void
 }
 
@@ -24,7 +26,7 @@ export interface FullContentModalProps {
  * rest here means the transcript never grows, so nothing below the reader moves
  * and the answer cannot collapse out from under them mid-read.
  */
-export default function FullContentModal({ title = '完整内容', meta, content, onFileOpen, showRaw = true, anchorRole, onClose }: FullContentModalProps) {
+export default function FullContentModal({ title = '完整内容', meta, content, onFileOpen, showRaw = true, anchorRole, anchorEntryId, onClose }: FullContentModalProps) {
   const closeRef = useRef<HTMLButtonElement>(null)
 
   // Focus moves into the window and back to whatever opened it, so a reader can
@@ -43,7 +45,7 @@ export default function FullContentModal({ title = '完整内容', meta, content
     // on `document`, so stopping the event here keeps reading from also firing
     // 「关闭 / 停止」 at the session behind the window.
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || document.querySelector('[data-comment-editor]') || (event.target instanceof Element && event.target.closest('[data-quote-ui]'))) return
       event.stopPropagation()
       onClose()
     }
@@ -81,8 +83,11 @@ export default function FullContentModal({ title = '完整内容', meta, content
           // itself: text selected here can still be quoted or commented on.
           data-msg-anchor=""
           {...(anchorRole ? { 'data-msg-role': anchorRole } : {})}
+          data-msg-id={anchorEntryId}
         >
-          <MarkdownRenderer content={content} onFileOpen={onFileOpen} showRaw={showRaw} />
+          <ConversationCommentedContent entryId={anchorEntryId} role={anchorRole}>
+            <MarkdownRenderer content={content} onFileOpen={onFileOpen} showRaw={showRaw} />
+          </ConversationCommentedContent>
         </div>
       </section>
     </div>,

@@ -1,15 +1,17 @@
 import { memo, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { QUOTE_UI_ATTR, type SelectionTarget } from '../hooks/useChatQuoteSelection'
 import { VoiceInputButton } from './VoiceInputButton'
 import { selectionLabel } from '../utils/reviewComments'
 
 /** Anchor the floating card near the selection, flipping below when there is no room above. */
-function menuStyle(target: SelectionTarget, estimatedHeight: number): React.CSSProperties {
+function menuStyle(target: SelectionTarget, estimatedHeight: number, desiredWidth = 232): React.CSSProperties {
   const { top, bottom, left, width } = target.rect
   const center = left + width / 2
-  const clampedLeft = Math.max(120, Math.min(center, window.innerWidth - 120))
+  const halfWidth = Math.min(desiredWidth, window.innerWidth - 24) / 2
+  const clampedLeft = Math.max(12 + halfWidth, Math.min(center, window.innerWidth - 12 - halfWidth))
   if (top < estimatedHeight + 16) {
-    return { position: 'fixed', left: clampedLeft, top: bottom + 8, transform: 'translateX(-50%)' }
+    return { position: 'fixed', left: clampedLeft, top: Math.max(12, Math.min(bottom + 8, window.innerHeight - estimatedHeight - 12)), transform: 'translateX(-50%)' }
   }
   return { position: 'fixed', left: clampedLeft, top: top - 8, transform: 'translate(-50%, -100%)' }
 }
@@ -24,7 +26,7 @@ interface SelectionQuoteMenuProps {
 
 /** Floating actions that appear next to a selection inside a message. */
 export const SelectionQuoteMenu = memo(function SelectionQuoteMenu({ target, onQuote, onComment }: SelectionQuoteMenuProps) {
-  return (
+  return createPortal(
     <div
       {...{ [QUOTE_UI_ATTR]: '' }}
       role="menu"
@@ -46,7 +48,8 @@ export const SelectionQuoteMenu = memo(function SelectionQuoteMenu({ target, onQ
         onClick={() => onComment(target)}
         className="cursor-pointer rounded-full border-none bg-transparent px-2.5 py-1 text-2xs text-text hover:bg-bg-hover"
       >📝 批注</button>
-    </div>
+    </div>,
+    document.body,
   )
 })
 
@@ -63,16 +66,27 @@ export const QuoteCommentPopover = memo(function QuoteCommentPopover({ target, l
   const ref = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => { ref.current?.focus() }, [])
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onCancel()
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => document.removeEventListener('keydown', onKeyDown, true)
+  }, [onCancel])
 
   const save = () => { if (value.trim()) onSave(value.trim()) }
 
-  return (
+  return createPortal(
     <div
       {...{ [QUOTE_UI_ATTR]: '' }}
       role="dialog"
       aria-label="批注选中的内容"
-      style={menuStyle(target, 180)}
-      className="z-[76] w-[min(360px,calc(100vw-24px))] rounded-lg border border-border bg-bg-elevated p-2 shadow-xl"
+      data-comment-editor=""
+      style={menuStyle(target, 240, 360)}
+      className="z-[76] max-h-[calc(100dvh-24px)] w-[min(360px,calc(100vw-24px))] overflow-y-auto rounded-lg border border-border bg-bg-elevated p-2 shadow-xl"
     >
       <div className="mb-1 text-2xs text-muted">
         {selectionLabel(target.role)} · 引用
@@ -98,6 +112,7 @@ export const QuoteCommentPopover = memo(function QuoteCommentPopover({ target, l
           <button type="button" className="cursor-pointer rounded border border-border px-2 py-0.5 text-2xs text-muted" onClick={onCancel}>取消</button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 })

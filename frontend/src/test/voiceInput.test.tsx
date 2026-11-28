@@ -205,6 +205,36 @@ describe('useVoiceInput realtime streaming', () => {
     expect(result.current.error).toBe('Realtime model unavailable')
     expect(result.current.listening).toBe(false)
   })
+
+  it('stops recording and hands back the last words when a send flushes', async () => {
+    stubBrowserEnvironment()
+    const onTranscript = vi.fn()
+    const { result } = renderHook(() => useVoiceInput({ language: 'zh', onTranscript }))
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.listening).toBe(true))
+
+    let flushed: Promise<string> = Promise.resolve('')
+    act(() => { flushed = result.current.stopAndFlush() })
+    expect(result.current.transcribing).toBe(true)
+    expect(stopTrack).toHaveBeenCalled()
+    expect(latestSocket().sent.map(raw => JSON.parse(raw).type)).toContain('finish')
+
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.completed',
+      transcript: '最后一句话',
+    }))
+    act(() => latestSocket().receive({ type: 'finished' }))
+
+    await expect(flushed).resolves.toBe('最后一句话')
+    // The pending send owns those words, so they must not also land in the draft.
+    expect(onTranscript).not.toHaveBeenCalled()
+  })
+
+  it('resolves an empty flush when nothing is recording', () => {
+    stubBrowserEnvironment()
+    const { result } = renderHook(() => useVoiceInput())
+    return expect(result.current.stopAndFlush()).resolves.toBe('')
+  })
 })
 
 describe('LiveSessionComposer realtime voice input', () => {
@@ -245,5 +275,31 @@ describe('LiveSessionComposer realtime voice input', () => {
       stash: '话',
     }))
     expect(screen.getByRole('status')).toHaveTextContent('正在识别：正在说话')
+  })
+
+  it('stops recording and sends the last dictated words when the user hits send', async () => {
+    stubBrowserEnvironment()
+    const user = userEvent.setup()
+    const onSubmit = vi.fn(async () => {})
+    render(<LiveSessionComposer status="idle" onSubmit={onSubmit} />)
+    const input = screen.getByRole('textbox')
+    await user.type(input, '草稿')
+
+    await user.click(screen.getByRole('button', { name: '开始语音输入' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '停止录音并识别' })).toHaveAttribute('aria-pressed', 'true'))
+    const socket = latestSocket()
+
+    await user.click(screen.getByRole('button', { name: '发送' }))
+    // Recording ends immediately; the tail of the sentence still rides along.
+    expect(stopTrack).toHaveBeenCalled()
+    expect(socket.sent.map(raw => JSON.parse(raw).type)).toContain('finish')
+
+    await act(async () => {
+      socket.receive({ type: 'conversation.item.input_audio_transcription.completed', transcript: '最后一句' })
+      socket.receive({ type: 'finished' })
+    })
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('草稿 最后一句', undefined))
+    expect(input).toHaveValue('')
   })
 })

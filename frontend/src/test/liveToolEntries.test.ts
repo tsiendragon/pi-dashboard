@@ -809,6 +809,81 @@ describe('阅读位置的稳定身份', () => {
       .toBe('tool:call-1:tool_execution_update')
   })
 
+  it('keeps the untruncated user request on the activity so the reader has full text', () => {
+    const longText = [
+      '帮我分析一下中国的 ID drivers 的通过率 是不是真的是 0%',
+      '-- CHN 身份证 / 驾照 线上供应商通过率核查',
+      '-- 口径与我们离线评测一致：表 example_db.example_vendor_record',
+    ].join('\n')
+    const activities = buildLiveActivities([
+      { type: 'message', id: 'msg-long', message: { role: 'user', content: longText } },
+      { type: 'message', id: 'msg-short', message: { role: 'user', content: '把阈值改成 0.82' } },
+      { type: 'message', id: 'msg-image', message: { role: 'user', content: [{ type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' }] } },
+    ], 'running', null)
+
+    // 卡片标题仍是压成一行、截到 150 字的版本。
+    expect(activities[0]?.title).not.toContain('\n')
+    // 但原文完整地留在活动上，弹窗才有东西可读。
+    expect(activities[0]?.request?.text).toBe(longText)
+    expect(activities[0]?.request?.text).toContain('example_vendor_record')
+    // 短请求原文等于标题，界面据此不挂「全文」按钮。
+    expect(activities[1]?.request?.text).toBe('把阈值改成 0.82')
+    // 纯图片请求没有正文，不开一个空弹窗。
+    expect(activities[2]?.request).toBeUndefined()
+  })
+
+  it('keeps model request failures on the activity instead of dropping them', () => {
+    const failure = (at: string) => ({
+      type: 'message',
+      id: `err-${at}`,
+      timestamp: at,
+      message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '429 status code (no body)', timestamp: at },
+    })
+    const activities = buildLiveActivities([
+      { type: 'message', id: 'u1', message: { role: 'user', content: '帮我分析一下通过率', timestamp: '2026-11-02T14:39:00.000Z' } },
+      failure('2026-11-02T14:58:41.000Z'),
+      failure('2026-11-02T14:58:43.000Z'),
+      failure('2026-11-02T14:58:47.000Z'),
+      failure('2026-11-02T14:58:55.000Z'),
+    ], 'idle', null)
+
+    expect(activities).toHaveLength(1)
+    expect(activities[0]?.title).toBe('帮我分析一下通过率')
+    // 四条 429 只占一行，但每一次的原文与时间都留着。
+    expect(activities[0]?.errors).toHaveLength(1)
+    expect(activities[0]?.errors?.[0]?.count).toBe(4)
+    expect(activities[0]?.errors?.[0]?.occurrences).toHaveLength(4)
+    expect(activities[0]?.errors?.[0]?.firstAt).toMatch(/:58:41$/)
+    expect(activities[0]?.errors?.[0]?.lastAt).toMatch(/:58:55$/)
+    // 失败排在最后 → 这次请求是被挡住了，不是还在跑。
+    expect(activities[0]?.status).toBe('blocked')
+  })
+
+  it('opens a fallback activity when the failure has nothing to attach to', () => {
+    const activities = buildLiveActivities([{
+      type: 'message',
+      id: 'err-only',
+      timestamp: '2026-11-02T15:30:02.000Z',
+      message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '502 status code (no body)', timestamp: '2026-11-02T15:30:02.000Z' },
+    }], 'idle', null)
+
+    expect(activities).toHaveLength(1)
+    expect(activities[0]?.sourceLabel).toBe('异常')
+    expect(activities[0]?.errors?.[0]?.message).toBe('502 status code (no body)')
+  })
+
+  it('stops marking the activity blocked once work resumes after the error', () => {
+    const activities = buildLiveActivities([
+      { type: 'message', id: 'u1', message: { role: 'user', content: '帮我分析一下通过率', timestamp: '2026-11-02T14:39:00.000Z' } },
+      { type: 'message', id: 'err-1', timestamp: '2026-11-02T14:58:41.000Z', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '429 status code (no body)', timestamp: '2026-11-02T14:58:41.000Z' } },
+      { type: 'message', id: 'r1', timestamp: '2026-11-02T14:59:30.000Z', message: { role: 'assistant', content: [{ type: 'text', text: '结果如下：通过率不是 0%' }], timestamp: '2026-11-02T14:59:30.000Z' } },
+    ], 'idle', null)
+
+    expect(activities[0]?.errors).toHaveLength(1)
+    expect(activities[0]?.status).not.toBe('blocked')
+    expect(activities[0]?.status).toBe('done')
+  })
+
   it('keeps a reply readable state when earlier entries disappear', () => {
     const trimmed = buildLiveActivities(history, 'idle', null)
     const withOlderHead = buildLiveActivities([

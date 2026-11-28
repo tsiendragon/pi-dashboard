@@ -3,6 +3,21 @@ import { render, screen, within } from '@testing-library/react'
 import ModelLeaderboard from '../pages/ModelLeaderboard'
 import { MODEL_SCORES } from '../data/modelScores'
 
+// 关联表本身不进仓库（见 ourModels.ts）；测试注入一份假映射，避免把真实 provider/模型写进源码。
+const { OUR_MODELS } = vi.hoisted(() => ({
+  OUR_MODELS: {
+    'claude-sonnet-5-5': ['prov-a/claude-sonnet-5-5', 'prov-b/claude-sonnet-5-5'],
+    // 有映射但账本里没有用量：用来验证「花费列显示 —」
+    'claude-haiku-5-5': ['prov-c/claude-haiku-5-5'],
+  } as Record<string, string[]>,
+}))
+vi.mock('../data/ourModels', () => ({
+  hasLocalMapping: () => true,
+  ourModelsOf: (slug: string) => OUR_MODELS[slug] ?? [],
+  // 模拟「这个通道不上报缓存用量」的配置，源码里不写死具体 provider。
+  needsCacheCaveat: (key: string) => key.startsWith('prov-a/'),
+}))
+
 function usageReport(models: Array<{ key: string; costUsd: number; totalTokens: number; inputTokens: number; outputTokens: number; cacheReadTokens: number }>) {
   return {
     month: '2026-10',
@@ -65,14 +80,14 @@ describe('ModelLeaderboard', () => {
       const url = String(input)
       if (url.startsWith('/api/usage')) {
         return new Response(JSON.stringify(usageReport([
-          { key: 'custom-gateway/claude-sonnet-5-5', costUsd: 3, totalTokens: 1_000_000, inputTokens: 900_000, outputTokens: 100_000, cacheReadTokens: 50_000 },
-          { key: 'azure-gateway-claude/claude-sonnet-5-5', costUsd: 1, totalTokens: 500_000, inputTokens: 450_000, outputTokens: 50_000, cacheReadTokens: 0 },
+          { key: 'prov-a/claude-sonnet-5-5', costUsd: 3, totalTokens: 1_000_000, inputTokens: 900_000, outputTokens: 100_000, cacheReadTokens: 50_000 },
+          { key: 'prov-b/claude-sonnet-5-5', costUsd: 1, totalTokens: 500_000, inputTokens: 450_000, outputTokens: 50_000, cacheReadTokens: 0 },
         ])), { status: 200 })
       }
       if (url.startsWith('/api/timing')) {
         return new Response(JSON.stringify(timingReport([
-          { key: 'custom-gateway/claude-sonnet-5-5', tokensPerSec: 90, outputTokens: 100_000 },
-          { key: 'azure-gateway-claude/claude-sonnet-5-5', tokensPerSec: 30, outputTokens: 50_000 },
+          { key: 'prov-a/claude-sonnet-5-5', tokensPerSec: 90, outputTokens: 100_000 },
+          { key: 'prov-b/claude-sonnet-5-5', tokensPerSec: 30, outputTokens: 50_000 },
         ])), { status: 200 })
       }
       return new Response('{}', { status: 404 })
@@ -104,12 +119,12 @@ describe('ModelLeaderboard', () => {
     expect(await screen.findByText('Muse Wonder Full')).toBeInTheDocument()
   })
 
-  it('marks custom-gateway unit prices whose usage has no cache tokens', async () => {
+  it('marks unit prices from channels whose usage has no cache tokens', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.startsWith('/api/usage')) {
         return new Response(JSON.stringify(usageReport([
-          { key: 'custom-gateway/claude-sonnet-5-5', costUsd: 3, totalTokens: 1_000_000, inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0 },
+          { key: 'prov-a/claude-sonnet-5-5', costUsd: 3, totalTokens: 1_000_000, inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0 },
         ])), { status: 200 })
       }
       return new Response(JSON.stringify(timingReport([])), { status: 200 })

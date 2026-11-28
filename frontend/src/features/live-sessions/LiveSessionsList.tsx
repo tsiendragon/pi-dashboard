@@ -18,6 +18,8 @@ import { moveInOrder, materializeOrder, resolveDropTarget, buildSessionSections,
 import { START_PATH_HISTORY_KEEP, isPathLikeQuery, matchStartPaths, mergeStartPathHistory } from './startPathHistory'
 import { useLiveSessionMeta } from './useLiveSessionMeta'
 import { useLiveSessionOrder } from './useLiveSessionOrder'
+import { useLiveSessionCacheHit } from './useLiveSessionCacheHit'
+import type { CacheHitRatio, SessionCacheHit } from '@shared/usage'
 import { useArmedConfirm } from '../../hooks/useArmedConfirm'
 
 interface LiveSessionsListProps {
@@ -102,6 +104,16 @@ const DRAG_THRESHOLD = 4
  * an exiting session jump up during the workday.
  */
 
+/** >= 90 healthy, 70–90 degraded, < 70 cache is barely working. */
+function cacheHitClass(percent: number): string {
+  return percent >= 90 ? 'text-ok' : percent >= 70 ? 'text-warn' : 'text-danger'
+}
+
+function cacheHitTitle(hit: SessionCacheHit): string {
+  const pct = (ratio: CacheHitRatio | null | undefined) => ratio?.hitPercent == null ? '无数据' : `${ratio.hitPercent.toFixed(1)}%`
+  return [`最近一轮 ${pct(hit.latest)}`, `本会话累计 ${pct(hit.cumulative)}`].join('\n')
+}
+
 function shortSessionId(sessionId: string): string {
   return sessionId.length > 12 ? `${sessionId.slice(0, 8)}…${sessionId.slice(-4)}` : sessionId
 }
@@ -143,6 +155,7 @@ interface RowProps {
   tags: string[]
   pinned: boolean
   pendingUiCount?: number
+  cacheHit?: SessionCacheHit
   tagFilter: string | null
   allTags: string[]
   groups: LiveSessionGroup[]
@@ -400,6 +413,13 @@ function SessionRow(p: RowProps) {
               />
             ) : (
               <span className={`min-w-0 flex-1 truncate text-meta font-medium leading-[16px] ${tone === 'idle' && !p.active ? 'text-text' : 'text-text-strong'}`}>{p.title}</span>
+            )}
+            {!renaming && p.cacheHit?.latest?.hitPercent != null && (
+              <span
+                data-cache-hit-badge
+                className={`inline-flex shrink-0 items-center rounded-full bg-bg-hover px-1.5 font-mono text-2xs leading-[14px] ${cacheHitClass(p.cacheHit.latest.hitPercent)}`}
+                title={cacheHitTitle(p.cacheHit)}
+              >⚡{Math.round(p.cacheHit.latest.hitPercent)}%</span>
             )}
             {p.session.claim.state === 'claimed' && <span className="flex shrink-0 items-center text-muted-strong" title="已被其他浏览器接管"><MaterialIcon name="lock" className="h-3.5 w-3.5" /></span>}
             {/* "活动" is the session's LAST activity, not how long it has run: an idle
@@ -673,6 +693,7 @@ export default function LiveSessionsList({ sessions, sessionTitles = {}, subagen
   const [groupDraft, setGroupDraft] = useState('')
   const [armedGroup, setArmedGroup] = useState<string | null>(null)
   const { meta, allTags, tagCounts, patch, refresh: refreshMeta, error: metaError } = useLiveSessionMeta()
+  const cacheHitStats = useLiveSessionCacheHit(useMemo(() => sessions.map(item => item.sessionId).filter(Boolean), [sessions]))
   const { order, sectionOrder, savingSections, saveSections, save: saveOrder, reset: resetOrder, refresh: refreshOrder, error: orderError } = useLiveSessionOrder()
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({})
   useEffect(() => { setCollapsedSections({}) }, [filter, tagFilter])
@@ -1185,6 +1206,7 @@ export default function LiveSessionsList({ sessions, sessionTitles = {}, subagen
           pinned={!!meta[session.sessionId]?.pinned}
           appearance={meta[session.sessionId]}
           pendingUiCount={pendingUiCounts[session.processInstanceId]}
+          cacheHit={cacheHitStats?.sessions[session.sessionId]}
           tagFilter={tagFilter}
           allTags={allTags}
           groups={groups}

@@ -77,9 +77,9 @@ export function summarizeToolCommand(toolName: string, args?: string, commandOve
   if (!command) command = lowerName
 
   const shellLike = lowerName === 'bash' || lowerName === 'shell' || lowerName === 'sh'
-  const label = shellLike || command.toLowerCase().startsWith(`${lowerName} `)
-    ? commandLabel(command)
-    : displayToolName(normalizedName)
+  // Non-shell tools keep the human-readable tool name here; the path/query already
+  // lives in `command`, so echoing it into the label only made the row longer.
+  const label = shellLike ? commandLabel(command) : displayToolName(normalizedName)
   return { label, command: compact(command) }
 }
 

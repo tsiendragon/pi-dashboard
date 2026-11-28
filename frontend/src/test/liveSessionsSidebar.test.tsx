@@ -506,8 +506,8 @@ describe('LiveSessionsList sidebar', () => {
     const { container } = render(<LiveSessionsList sessions={[session('pid-a', 101), session('pid-b', 102)]} onSelect={() => {}} />)
     await screen.findByRole('button', { name: '任务A：折叠分组' })
     const row = container.querySelector('[data-live-row="session-pid-b"]') as HTMLElement
-    expect(within(row).queryByText('任务A')).not.toBeInTheDocument()
-    expect(screen.queryByTitle('任务分组：任务A')).not.toBeInTheDocument()
+    // 行内会带一个分组徽标（悬停提示「任务分组：任务A」），不是重复的行内文字。
+    expect(within(row).getByTitle('任务分组：任务A')).toHaveTextContent('任务A')
     expect(within(row).getByText('demo-tag')).toBeInTheDocument()
     await waitFor(() => expect(renderedOrder(container)).toEqual(['session-pid-b', 'session-pid-a']))
 

@@ -1,8 +1,9 @@
 import { memo, useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense, type ChangeEvent } from 'react'
+import { createPortal } from 'react-dom'
 import TextRenderer, { CommentInput } from './renderers/TextRenderer'
 import DiffView from './DiffView'
 import { detectFileType, type Comment } from '../hooks/usePanelState'
-import { useCommentSelection } from '../hooks/useCommentSelection'
+import { useCommentSelection, type CommentTarget } from '../hooks/useCommentSelection'
 import { copyText } from '../utils/clipboard'
 import { formatBytes, previewLimitFor } from '../utils/previewLimits'
 
@@ -46,7 +47,7 @@ interface Props {
   diffMode: boolean
   onToggleDiff: () => void
   comments: Comment[]
-  onAddComment: (startLine: number, endLine: number, content: string, quote?: string) => void
+  onAddComment: (startLine: number, endLine: number, content: string, quote?: string, occurrence?: number) => void
   onEditComment: (id: string, content: string) => void
   onDeleteComment: (id: string) => void
   onReviewComments?: () => void
@@ -66,7 +67,7 @@ export default memo(function DocumentPanel({ filePath, content, onContentChange,
     const n = saved ? parseInt(saved, 10) : NaN
     return !isNaN(n) && n >= 300 ? n : 480
   })
-  const [activeInputRange, setActiveInputRange] = useState<{ start: number; end: number; quote?: string } | null>(null)
+  const [activeInputRange, setActiveInputRange] = useState<CommentTarget | null>(null)
   const fileName = filePath.split('/').pop() || filePath
   const ref = useRef<HTMLDivElement>(null)
   const isOldVersion = selectedVersion !== null
@@ -114,7 +115,7 @@ export default memo(function DocumentPanel({ filePath, content, onContentChange,
   const handleChange = useCallback((v: string) => { onContentChange(v) }, [onContentChange])
 
   // Right-click selection → comment target (line range + quoted sentence).
-  const { contextMenu, clampedMenuStyle, targetFromText, handleContextMenu, closeContextMenu } = useCommentSelection(content)
+  const { contextMenu, clampedMenuStyle, targetFromText, handleContextMenu, handleMouseDown, handleMouseUp, closeContextMenu } = useCommentSelection(content)
 
   // HTML preview: an in-frame selection arrives (via postMessage bridge) as text.
   // Reverse-map it and open the same floating comment input the Source path uses.
@@ -195,7 +196,12 @@ export default memo(function DocumentPanel({ filePath, content, onContentChange,
           </div>
         </div>
       )}
-      <div className="flex-1 overflow-hidden p-4" onContextMenu={!diffMode && !isBinary && !noPreview ? handleContextMenu : undefined}>
+      <div
+        className="flex-1 overflow-hidden p-4"
+        onContextMenu={!diffMode && !isBinary && !noPreview ? handleContextMenu : undefined}
+        onMouseDown={!diffMode && !isBinary && !noPreview ? handleMouseDown : undefined}
+        onMouseUp={!diffMode && !isBinary && !noPreview ? handleMouseUp : undefined}
+      >
         {noPreview ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-sm text-muted">
             <div className="text-2xl">📦</div>
@@ -241,15 +247,16 @@ export default memo(function DocumentPanel({ filePath, content, onContentChange,
           <CommentInput
             range={activeInputRange}
             quote={activeInputRange.quote}
-            onSave={text => { onAddComment(activeInputRange.start, activeInputRange.end, text, activeInputRange.quote); setActiveInputRange(null) }}
+            onSave={text => { onAddComment(activeInputRange.start, activeInputRange.end, text, activeInputRange.quote, activeInputRange.occurrence); setActiveInputRange(null) }}
             onCancel={() => setActiveInputRange(null)}
           />
         </div>
       )}
       {/* Right-click context menu */}
-      {contextMenu && (
+      {contextMenu && createPortal(
         <div
-          className="fixed z-50 bg-bg-elevated border border-border rounded-md shadow-lg py-1 min-w-[160px]"
+          data-quote-ui
+          className="fixed z-[75] w-[min(248px,calc(100vw-24px))] bg-bg-elevated border border-border rounded-md shadow-lg py-1 min-w-[160px]"
           style={clampedMenuStyle}
           onMouseDown={e => e.stopPropagation()}
         >
@@ -257,7 +264,8 @@ export default memo(function DocumentPanel({ filePath, content, onContentChange,
             className="w-full text-left px-3 py-1.5 text-body-s text-text hover:bg-bg-hover cursor-pointer bg-transparent border-none font-body flex items-center gap-2"
             onClick={() => { setActiveInputRange(contextMenu.target); closeContextMenu() }}
           >💬 Add Comment</button>
-        </div>
+        </div>,
+        document.body,
       )}
       <div className="px-3 py-1.5 border-t border-border text-2xs text-muted font-mono truncate" title={filePath}>{filePath}</div>
     </div>

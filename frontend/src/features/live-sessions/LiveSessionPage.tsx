@@ -33,11 +33,12 @@ import {
 import { liveSessionApi, LiveSessionApiError } from './api'
 import LiveSessionComposer from './LiveSessionComposer'
 import LiveCommandChips, { RUNNING_COMMAND_TASK, backgroundTasks, collectCommandChips } from './LiveCommandChips'
-import ActivityTimeline, { type ActivityCommand, type ActivityImage, type ActivityNote, type ActivityReply, type ActivityStep, type LiveActivity } from './ActivityTimeline'
+import ActivityTimeline, { type ActivityCommand, type ActivityImage, type ActivityNote, type ActivityReply, type ActivityStep, type LiveActivity, type UserRequestText } from './ActivityTimeline'
 import FullContentModal from '../../components/FullContentModal'
 import LineIcon from '../../components/LineIcon'
 import { SelectionQuoteMenu, QuoteCommentPopover } from '../../components/SelectionQuoteMenu'
 import { useChatQuoteSelection, type SelectionTarget } from '../../hooks/useChatQuoteSelection'
+import { ConversationCommentsProvider, type ConversationComment } from '../../components/ConversationComments'
 import { CHAT_REVIEW_INTRO, commentReviewItems, quoteOrCommentKind, quotedSnippets, selectionLabel, type FollowUpKind, type QuotedText, type ReviewItem } from '../../utils/reviewComments'
 
 /** One review round: what the comments point at and how to clear them after sending. */
@@ -75,6 +76,7 @@ import ContextInspector from './ContextInspector'
 import LiveQueueBar from './LiveApprovalQueue'
 import LiveAuditDialog from './LiveAuditDialog'
 import { PendingDeliveryBar, pendingDeliveries, pendingDeliveryLabel, pendingDeliveryOf, pendingDeliveryTitle, queuedDeliveryFor } from './pendingDelivery'
+import LiveErrorAlert from './LiveErrorAlert'
 import { forkLiveSessionAtStep } from './forkPlacement'
 import { useLiveSessionsRefresh } from './LiveSessionsRuntime'
 
@@ -95,7 +97,7 @@ function textContent(content: unknown): string {
   }).filter(Boolean).join('\n')
 }
 
-function userActivityInput(content: unknown, fallbackText: string): { title: string; images: ActivityImage[] } {
+function userActivityInput(content: unknown, fallbackText: string): { title: string; text: string; images: ActivityImage[] } {
   const textParts: string[] = []
   const images: ActivityImage[] = []
   if (typeof content === 'string') textParts.push(content)
@@ -109,11 +111,23 @@ function userActivityInput(content: unknown, fallbackText: string): { title: str
       if (mimeType.startsWith('image/')) images.push({ data: record.data, mimeType })
     }
   }
-  const text = shortTarget(textParts.join('\n'), 150)
+  const joined = textParts.join('\n')
+  const text = shortTarget(joined, 150)
   return {
     title: text || (images.length > 0 ? `用户发送了 ${images.length} 张图片` : shortTarget(fallbackText, 150) || fallbackText),
+    // 双份：title 是压成一行、截到 150 字的卡片标题，text 是原文，只在「看全文」弹窗里用。
+    text: joined.trim() ? joined : '',
     images,
   }
+}
+
+/** 只给弹窗读的正文：纯图片消息在转录里被抽成 `[image]` 占位，不该当成用户写的字。 */
+function userRequestText(...candidates: Array<string | undefined>): string | undefined {
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim()
+    if (trimmed && trimmed !== '[image]') return candidate
+  }
+  return undefined
 }
 
 function editableTextContent(content: unknown): string | undefined {
@@ -158,6 +172,148 @@ function messageFromEntry(entry: unknown): { role: string; text: string; content
     ...(typeof message.toolCallId === 'string' ? { toolCallId: message.toolCallId } : {}),
     ...(typeof message.isError === 'boolean' ? { isError: message.isError } : {}),
     ...(providerError ? { providerError } : {}),
+  }
+}
+
+/**
+ * 一条失败尝试或重试事件。会话横幅与活动卡片都从这份解析，避免两处各写一套判定。
+ *
+ * `failure`：真的失败了一次（落盘的错误消息），用来计数与显示；
+ * `attempt/maxAttempts/delayMs`：只有实时重试事件带，刷新后就没了；
+ * `recovered`/`exhausted`：重试最终成功 / 重试预算用尽。
+ */
+type LiveErrorEntry = {
+  message: string
+  failure: boolean
+  attempt?: number
+  maxAttempts?: number
+  delayMs?: number
+  recovered?: boolean
+  exhausted?: boolean
+}
+
+function liveErrorEntryOf(entry: unknown, parsed?: ReturnType<typeof messageFromEntry>): LiveErrorEntry | undefined {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined
+  const record = entry as Record<string, unknown>
+  const type = typeof record.type === 'string' ? record.type : ''
+  const data = record.data && typeof record.data === 'object' && !Array.isArray(record.data)
+    ? record.data as Record<string, unknown>
+    : undefined
+  if (type === 'auto_retry_start' && data) {
+    const message = typeof data.errorMessage === 'string' ? data.errorMessage.trim() : ''
+    return {
+      message: message || '模型请求失败，但未提供错误详情。',
+      failure: false,
+      ...(typeof data.attempt === 'number' ? { attempt: data.attempt } : {}),
+      ...(typeof data.maxAttempts === 'number' ? { maxAttempts: data.maxAttempts } : {}),
+      ...(typeof data.delayMs === 'number' ? { delayMs: data.delayMs } : {}),
+    }
+  }
+  if (type === 'auto_retry_end' && data) {
+    if (data.success === true) {
+      return { message: '', failure: false, recovered: true, ...(typeof data.attempt === 'number' ? { attempt: data.attempt } : {}) }
+    }
+    const finalError = typeof data.finalError === 'string' ? data.finalError.trim() : ''
+    return {
+      message: finalError || '自动重试失败，但未提供错误详情。',
+      failure: false,
+      exhausted: true,
+      ...(typeof data.attempt === 'number' ? { attempt: data.attempt } : {}),
+    }
+  }
+  const message = parsed ?? messageFromEntry(entry)
+  if (message?.role === 'assistant' && message.providerError) return { message: message.providerError, failure: true }
+  return undefined
+}
+
+/** 「现在出错了」——只描述当前这一段请求，煮给输入框上方的告警条用。 */
+export type LiveErrorState = {
+  phase: 'retrying' | 'stopped'
+  /** 最近一次的错误原文。 */
+  message: string
+  /** 已经失败了几次。 */
+  attempts: number
+  /** 最多重试几次（实时事件带的）。 */
+  maxAttempts?: number
+  /** 下一次重试还要等多久。 */
+  delayMs?: number
+  /** 最近一次失败的时间。 */
+  at?: string
+  /** 重试没用（密钥 / 模型 / 参数问题），需要人工处理。 */
+  fatal: boolean
+  /** 上一条用户请求原文，用于「重新输入这条请求」。 */
+  lastRequest?: string
+}
+
+/** 这些错误再重试也没用，要人去换模型 / 换密钥。 */
+const FATAL_PROVIDER_ERROR = /^(?:400|401|403|404)\b|invalid api key|unauthorized|model not found|no api key|could not resolve/i
+
+/**
+ * 把「当前是否出错」从会话记录里读出来。
+ *
+ * 只认最后一段：用户又发了新消息、或出错之后又跑出了工具 / 正文，就算这段已经过去，
+ * 不再挂横幅（历史错误只在活动卡片里留痕）。
+ */
+export function deriveLiveError(entries: unknown[], sessionStatus: string | undefined): LiveErrorState | undefined {
+  let lastErrorIndex = -1
+  let message = ''
+  let attempts = 0
+  let maxAttempts: number | undefined
+  let delayMs: number | undefined
+  let at: string | undefined
+  let lastRequest: string | undefined
+  let tail: 'failure' | 'retrying' | 'exhausted' | 'recovered' | undefined
+
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]
+    const record = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry as Record<string, unknown> : undefined
+    const type = record && typeof record.type === 'string' ? record.type : ''
+    // 只对消息条目抽正文：流式事件里的工具输出能很大，每小时扫一遍太浪费。
+    const isMessageEntry = type === 'message' || type === 'message_end' || type === 'message_update'
+    const candidate = isMessageEntry ? messageFromEntry(entry) : undefined
+    if (candidate?.role === 'user' && candidate.text) {
+      // 用户已经接手新的事情：上一段错误不是「现在」了。
+      lastRequest = candidate.text
+      tail = undefined
+      lastErrorIndex = -1
+      attempts = 0
+      continue
+    }
+    const info = liveErrorEntryOf(entry, candidate)
+    if (!info) continue
+    if (info.failure) attempts += 1
+    if (info.attempt !== undefined) attempts = Math.max(attempts, info.attempt)
+    if (info.message) message = info.message
+    if (info.maxAttempts !== undefined) maxAttempts = info.maxAttempts
+    if (info.delayMs !== undefined) delayMs = info.delayMs
+    if (info.recovered) { tail = 'recovered'; continue }
+    if (info.exhausted) { tail = 'exhausted'; lastErrorIndex = index; at = entryTimestamp(entry) ?? at; continue }
+    if (info.failure) { tail = 'failure'; lastErrorIndex = index; at = entryTimestamp(entry) ?? at; continue }
+    if (info.attempt !== undefined) { tail = 'retrying'; lastErrorIndex = index; at = entryTimestamp(entry) ?? at }
+  }
+  if (tail === undefined || tail === 'recovered') return undefined
+  // 出错之后又有进展（工具跑过、agent 给了正文）：这段已经过去了。
+  for (let index = lastErrorIndex + 1; index < entries.length; index += 1) {
+    const entry = entries[index]
+    const record = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry as Record<string, unknown> : undefined
+    const type = record && typeof record.type === 'string' ? record.type : ''
+    if (type.startsWith('tool_execution_')) return undefined
+    if (type !== 'message' && type !== 'message_end' && type !== 'message_update') continue
+    const candidate = messageFromEntry(entry)
+    if (!candidate) continue
+    if (candidate.role === 'toolResult') return undefined
+    if (candidate.role === 'assistant' && candidate.text) return undefined
+  }
+  const running = sessionStatus === 'running' || sessionStatus === 'reconnecting'
+  return {
+    phase: tail === 'exhausted' ? 'stopped' : running ? 'retrying' : 'stopped',
+    message: message || '模型请求失败，但未提供错误详情。',
+    attempts: Math.max(attempts, 1),
+    ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+    ...(delayMs !== undefined ? { delayMs } : {}),
+    ...(at ? { at } : {}),
+    fatal: FATAL_PROVIDER_ERROR.test(message),
+    ...(lastRequest ? { lastRequest } : {}),
   }
 }
 
@@ -331,7 +487,7 @@ export function CollapsibleMarkdown({ content, onFileOpen, showRaw = true, onRea
   // `reading` = the pop-out window, `expanded` = unfolded in place. Both are kept
   // here so the reader can pick either, and both pause the timeline's follow-the-tail
   // behaviour (see onReadStart) so new content cannot yank the page away mid-read.
-  const [reading, setReading] = useState<{ role?: string } | null>(null)
+  const [reading, setReading] = useState<{ role?: string; entryId?: string } | null>(null)
   const [expanded, setExpanded] = useState(false)
   const actionsRef = useRef<HTMLDivElement>(null)
   const anchorYRef = useRef<number | null>(null)
@@ -361,7 +517,8 @@ export function CollapsibleMarkdown({ content, onFileOpen, showRaw = true, onRea
 
   const openWindow = (event: React.MouseEvent<HTMLButtonElement>): void => {
     const role = event.currentTarget.closest('[data-msg-anchor]')?.getAttribute('data-msg-role') ?? undefined
-    setReading(role ? { role } : {})
+    const entryId = event.currentTarget.closest('[data-msg-anchor]')?.getAttribute('data-msg-id') ?? undefined
+    setReading({ role, entryId })
     onReadStart?.()
   }
 
@@ -392,7 +549,7 @@ export function CollapsibleMarkdown({ content, onFileOpen, showRaw = true, onRea
           </button>
         </div>
       )}
-      {reading && <FullContentModal content={content} meta={`${lines.length} 行`} onFileOpen={onFileOpen} showRaw={showRaw} anchorRole={reading.role} onClose={() => setReading(null)} />}
+      {reading && <FullContentModal content={content} meta={`${lines.length} 行`} onFileOpen={onFileOpen} showRaw={showRaw} anchorRole={reading.role} anchorEntryId={reading.entryId} onClose={() => setReading(null)} />}
     </div>
   )
 }
@@ -1110,6 +1267,8 @@ type ActivityReport = {
   /** Agent 对需求的理解与计划（动手之前的说明），不放回复区。 */
   planLines?: string[]
   images?: ActivityImage[]
+  /** 用户请求原文（未截断），只给活动卡上的「全文」弹窗用；别的来源不带。 */
+  requestText?: string
 }
 
 /** 把 goal 工作项映射成计划要点，保留其真实状态。 */
@@ -1190,6 +1349,39 @@ export function buildLiveActivities(entries: unknown[], sessionStatus: string, g
   let lastSettledIndex = -1
   const queuedInputs: Array<{ text: string; index: number; deliverAs?: string }> = []
   const queuedUserImages = new Map<number, ActivityImage[]>()
+  /**
+   * 模型请求失败挂到当前活动上，不进「执行步骤」（它不是动作）。
+   * 同一原因、一分钟内的连发只占一条，否则一张卡会被 429 刷满。
+   */
+  const recordActivityError = (activity: LiveActivity, info: LiveErrorEntry, index: number): void => {
+    const list = activity.errors || (activity.errors = [])
+    const at = entryTimestamp(entries[index])
+    const atMs = entryTimestampMs(entries[index])
+    const previous = list[list.length - 1]
+    const sameReason = previous !== undefined && previous.message === info.message
+    const nearby = previous !== undefined
+      && atMs !== undefined
+      && previous.lastAtMs !== undefined
+      && Math.abs(atMs - previous.lastAtMs) <= 60_000
+    if (previous && sameReason && nearby) {
+      previous.count += 1
+      previous.occurrences.push({ ...(at ? { at } : {}), message: info.message })
+      previous.lastAt = at ?? previous.lastAt
+      previous.lastAtMs = atMs ?? previous.lastAtMs
+      previous.entryIndex = index
+      return
+    }
+    const anchor = entryIdOf(entries[index]) ?? entryMessageId(entries[index])
+    list.push({
+      id: anchor ? `error-${anchor}` : `error-${index}-${list.length}`,
+      message: info.message,
+      count: 1,
+      occurrences: [{ ...(at ? { at } : {}), message: info.message }],
+      ...(at ? { firstAt: at, lastAt: at } : {}),
+      ...(atMs !== undefined ? { lastAtMs: atMs } : {}),
+      entryIndex: index,
+    })
+  }
   const queueInput = (activity: LiveActivity | undefined, text: string, index: number, deliverAs?: string): void => {
     if (!activity) return
     const queued = activity.queuedInputs || []
@@ -1261,6 +1453,8 @@ export function buildLiveActivities(entries: unknown[], sessionStatus: string, g
       steps: [],
       replies: [],
       ...(report.images?.length ? { images: report.images } : {}),
+      // 卡片上只放截断标题，原文留在活动上，才点得开「全文」。
+      ...(report.requestText ? { request: { text: report.requestText, ...(anchor ? { entryId: anchor } : {}) } satisfies UserRequestText } : {}),
       ...(entryTimestamp(entries[report.index]) ? { startedAt: entryTimestamp(entries[report.index]) } : {}),
       ...(report.lastSummary ? { lastSummary: report.lastSummary } : {}),
     }
@@ -1307,6 +1501,10 @@ export function buildLiveActivities(entries: unknown[], sessionStatus: string, g
       fallback.sourceLabel = report.sourceLabel
       fallback.startedAt ||= entryTimestamp(entries[report.index])
       if (report.images?.length) fallback.images = [...(fallback.images || []), ...report.images]
+      if (report.requestText) {
+        const anchor = entryIdOf(entries[report.index]) ?? entryMessageId(entries[report.index])
+        fallback.request = { text: report.requestText, ...(anchor ? { entryId: anchor } : {}) }
+      }
       settled.delete(fallback.id)
       mergePlan(fallback, report)
       current = fallback
@@ -1345,6 +1543,13 @@ export function buildLiveActivities(entries: unknown[], sessionStatus: string, g
     const entry = entries[index]
     const record = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry as Record<string, unknown> : undefined
     const message = messageFromEntry(entry)
+    // 先收错误：它既不是用户请求也不是回复，但必须留在所属活动上，否则活动视图看不见。
+    const errorInfo = liveErrorEntryOf(entry, message)
+    if (errorInfo?.failure) {
+      // 第一条请求就失败时没有任何活动可挂，自己开一张，别让错误消失。
+      const activity = current || startActivity({ title: '模型请求失败：这条请求没有得到任何回复', sourceLabel: '异常', index })
+      recordActivityError(activity, errorInfo, index)
+    }
     const userInput = message?.role === 'user' && message.text ? userActivityInput(message.content, message.text) : undefined
     const goalReport = goalActivityReport(entry, index)
 
@@ -1372,17 +1577,19 @@ export function buildLiveActivities(entries: unknown[], sessionStatus: string, g
           target.images = [...(target.images || []), ...userInput.images]
         } else queuedUserImages.set(index, userInput.images)
       }
-      queueInput(current || ensureFallbackActivity(index), userInput?.title || message.text, index, queuedDelivery?.deliverAs)
+      queueInput(current || ensureFallbackActivity(index), userRequestText(userInput?.text, message.text) || message.text, index, queuedDelivery?.deliverAs)
     } else if (message?.role === 'user' && message.text) {
       if (pendingCommentary) {
         flushCommentaryAsReply(pendingCommentary)
         if (current) current.lastSummary = pendingCommentary.title
       }
       pendingCommentary = undefined
+      const requestText = userRequestText(userInput?.text, message.text)
       startUserActivity({
         title: userInput?.title || shortTarget(message.text, 150) || message.text,
         sourceLabel: '用户请求',
         index,
+        ...(requestText ? { requestText } : {}),
         ...(userInput?.images.length ? { images: userInput.images } : {}),
       })
     } else if (goalReport) {
@@ -1453,7 +1660,7 @@ export function buildLiveActivities(entries: unknown[], sessionStatus: string, g
           dropQueuedInput(promoted.text)
           const images = queuedUserImages.get(promoted.index)
           queuedUserImages.delete(promoted.index)
-          const started = startUserActivity({ title: shortTarget(promoted.text, 150) || promoted.text, sourceLabel: '用户请求', index: promoted.index, ...(images?.length ? { images } : {}) })
+          const started = startUserActivity({ title: shortTarget(promoted.text, 150) || promoted.text, sourceLabel: '用户请求', index: promoted.index, ...(userRequestText(promoted.text) ? { requestText: promoted.text } : {}), ...(images?.length ? { images } : {}) })
           // Pi 接手前，agent 已经为这条排队输入写下的计划与回复要跟着搬进新活动，
           // 否则它们会被留在上一个活动里（用户看到的错位就是这里）。
           const boundary = Math.max(promoted.index, lastSettledIndex)
@@ -1525,7 +1732,18 @@ export function buildLiveActivities(entries: unknown[], sessionStatus: string, g
       || planItems.some(item => item.status === 'pending' || item.status === 'blocked')
     const hasRunning = activity.steps.some(step => step.status === 'running') || planItems.some(item => item.status === 'running')
     const sessionActive = sessionStatus === 'running' || sessionStatus === 'reconnecting'
-    if (hasRunning && sessionActive) activity.status = 'running'
+    // 失败还排在最后（之后没有任何新步骤 / 回复）：这次请求是被挡住了，不是还在跑。
+    const lastErrorIndex = activity.errors?.[activity.errors.length - 1]?.entryIndex
+    const lastProgressIndex = Math.max(
+      ...activity.steps.map(step => step.entryIndex),
+      ...activity.replies.map(reply => reply.entryIndex),
+      ...(activity.followUps || []).map(item => item.entryIndex),
+      ...(activity.plan?.lines || []).map(line => line.entryIndex),
+      ...planItems.map(item => item.entryIndex),
+      -1,
+    )
+    if (lastErrorIndex !== undefined && lastErrorIndex > lastProgressIndex) activity.status = 'blocked'
+    else if (hasRunning && sessionActive) activity.status = 'running'
     else if (activity === current && sessionActive) activity.status = 'running'
     // 会话都停了、步骤还停在“运行中”：那是被打断，不是还在跑。
     else if (hasRunning) activity.status = 'incomplete'
@@ -1942,6 +2160,7 @@ export const TimelineEntry = memo(function TimelineEntry({
       <article
         data-msg-anchor=""
         data-msg-role={message.role}
+        data-msg-id={entryIdOf(entry)}
         className={`group/msg ${user
         ? 'ml-4 w-fit max-w-[min(560px,85%)] self-end rounded-xl rounded-br-sm border border-aim/20 bg-aim-subtle px-3.5 py-2 text-body-s md:ml-10'
         : assistant
@@ -2066,8 +2285,8 @@ export const TimelineEntry = memo(function TimelineEntry({
   if (type === 'custom_message') {
     return <details className="rounded-lg border border-border bg-card"><summary className="px-3 py-2 cursor-pointer text-xs text-text">custom message</summary><pre className="p-3 pt-1 text-xs text-text whitespace-pre-wrap">{JSON.stringify(record.data, null, 2).slice(0, 100_000)}</pre></details>
   }
-  // 目标进度由「目标」面板展示；在对话里再摊一份原始 JSON 只会是噪声。
-  if (record.customType === 'goal-state') return null
+  // 目标进度由「目标」面板展示；续跑与节律是内部簿记，摊在对话里只会是噪声。
+  if (record.customType === 'goal-state' || record.customType === 'goal-continuation' || record.customType === 'goal-evaluation') return null
   return <div className="text-2xs text-muted border-l-2 border-border pl-3 py-1">{type.split('_').join(' ')}</div>
 })
 
@@ -2311,6 +2530,37 @@ export default function LiveSessionPage() {
   const [forkNotice, setForkNotice] = useState<string>()
 
   /**
+   * 「现在是不是出错了」：只描述最后一段请求的状态。
+   * 它挂横幅，不弹窗 —— 因为自动消失的提示等于没提示。
+   */
+  const liveError = useMemo(() => deriveLiveError(detail?.entries || [], summary?.status), [detail?.entries, summary?.status])
+  const liveErrorKey = liveError ? `${liveError.phase}|${liveError.at ?? ''}|${liveError.attempts}` : ''
+  const [dismissedErrorKey, setDismissedErrorKey] = useState<string>()
+  const [errorDetail, setErrorDetail] = useState<string>()
+  /** 上一条错误，用来在恢复成功时留一行绿色短提示（8 秒后自己消失）。 */
+  const previousErrorRef = useRef<LiveErrorState>()
+  const latestErrorRef = useRef<LiveErrorState>()
+  latestErrorRef.current = liveError
+  const [recoveredAfter, setRecoveredAfter] = useState<number>()
+  useEffect(() => {
+    const previous = previousErrorRef.current
+    const current = latestErrorRef.current
+    if (current) {
+      previousErrorRef.current = current
+      setRecoveredAfter(undefined)
+      return
+    }
+    if (!previous) return
+    previousErrorRef.current = undefined
+    setRecoveredAfter(previous.attempts)
+  }, [liveErrorKey])
+  useEffect(() => {
+    if (recoveredAfter === undefined) return
+    const timer = setTimeout(() => setRecoveredAfter(undefined), 8000)
+    return () => clearTimeout(timer)
+  }, [recoveredAfter])
+
+  /**
    * Fork from one transcript step: extract the root→entry branch into a new
    * session file, start a Pi on it, land it beside its parent, and follow it.
    * Mirrors the graph's per-node fork but keeps the source session running.
@@ -2415,7 +2665,7 @@ export default function LiveSessionPage() {
     setRewoundDraft(current => current?.id === id ? undefined : current)
   }, [])
   const [commentTarget, setCommentTarget] = useState<SelectionTarget | null>(null)
-  const [chatComments, setChatComments] = useState<ReviewItem[]>([])
+  const [chatComments, setChatComments] = useState<ConversationComment[]>([])
   const [focusedSubagentId, setFocusedSubagentId] = useState<string>()
   const [focusedSubagentRecord, setFocusedSubagentRecord] = useState<ProjectionRecord>()
   const retainedSubagent = useRef<LiveSessionSummary>()
@@ -2598,11 +2848,12 @@ export default function LiveSessionPage() {
     void saveFileComments(panel.filePath, comments).catch(error => console.warn('[file-comments] save failed', error))
   }, [panel.filePath, panel.setComments])
 
-  const appendPanelComment = useCallback((startLine: number, endLine: number, content: string, quote?: string) => {
+  const appendPanelComment = useCallback((startLine: number, endLine: number, content: string, quote?: string, occurrence?: number) => {
     const comment: Comment = {
       id: crypto.randomUUID(),
       startLine, endLine, content,
       ...(quote ? { quote } : {}),
+      ...(occurrence === undefined ? {} : { occurrence }),
       version: panel.versions.length > 0 ? panel.versions[panel.versions.length - 1].version : 1,
       createdAt: new Date().toISOString(),
     }
@@ -3064,6 +3315,9 @@ export default function LiveSessionPage() {
       id: crypto.randomUUID(),
       label: selectionLabel(commentTarget.role),
       quote: commentTarget.text,
+      entryId: commentTarget.entryId,
+      role: commentTarget.role,
+      occurrence: commentTarget.occurrence,
       content,
     }])
     setCommentTarget(null)
@@ -3087,6 +3341,11 @@ export default function LiveSessionPage() {
   }
 
   return (
+    <ConversationCommentsProvider value={{
+      comments: chatComments,
+      onEdit: (id, content) => setChatComments(previous => previous.map(comment => comment.id === id ? { ...comment, content } : comment)),
+      onDelete: id => setChatComments(previous => previous.filter(comment => comment.id !== id)),
+    }}>
     <div className="relative flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
       {auditOpen && activeId && <LiveAuditDialog processInstanceId={activeId} onClose={() => setAuditOpen(false)} load={liveSessionApi.audit} />}
       {sessionSidebarVisible && <LiveSessionsList sessions={sessions} sessionTitles={sessionTitles} subagentStatuses={subagentStatuses} activeId={activeId} onRefresh={refresh} pendingUiCounts={pendingUiCounts} onSelect={id => navigate(`/live-sessions/${encodeURIComponent(id)}`)} />}
@@ -3182,6 +3441,31 @@ export default function LiveSessionPage() {
                       : <ActivityTimeline activities={activities} onFileOpen={openTimelineFile} onMoveToBackground={moveToBackground} />}
                   </div>
                 </div>
+                {/* 出错要贴在输入框上方：自动消失的提示等于没提示。 */}
+                {liveError && liveErrorKey !== dismissedErrorKey && <LiveErrorAlert
+                  view={liveError.phase === 'retrying'
+                    ? {
+                      phase: 'retrying',
+                      message: liveError.message,
+                      attempts: liveError.attempts,
+                      ...(liveError.maxAttempts !== undefined ? { maxAttempts: liveError.maxAttempts } : {}),
+                      ...(liveError.delayMs !== undefined ? { delayMs: liveError.delayMs } : {}),
+                    }
+                    : { phase: 'stopped', message: liveError.message, attempts: liveError.attempts, fatal: liveError.fatal }}
+                  onDetail={() => setErrorDetail(liveError.message)}
+                  {...(liveError.lastRequest ? {
+                    onReapply: () => {
+                      setRewoundDraft({ id: `error-${liveError.at ?? Date.now()}`, text: liveError.lastRequest as string })
+                      setDismissedErrorKey(liveErrorKey)
+                    },
+                  } : {})}
+                  {...(liveError.phase === 'retrying' ? { onInterrupt: () => { void abort().catch(() => {}) } } : {})}
+                  onDismiss={() => setDismissedErrorKey(liveErrorKey)}
+                />}
+                {recoveredAfter !== undefined && !liveError && <LiveErrorAlert
+                  view={{ phase: 'recovered', attempts: recoveredAfter }}
+                  onDismiss={() => setRecoveredAfter(undefined)}
+                />}
                 {summary.compacting && <div role="status" aria-label="上下文压缩中" className="flex items-center gap-2 border-t border-border bg-accent-subtle px-3 py-1 text-2xs text-accent">
                   <MaterialIcon name="sync" spin className="h-3.5 w-3.5 shrink-0" />
                   <span className="min-w-0 truncate">压缩期间发送的消息会排队，压缩完成后自动发送</span>
@@ -3392,7 +3676,16 @@ export default function LiveSessionPage() {
           />
         </ErrorBoundary>
       )}
+      {errorDetail && <FullContentModal
+        title="模型请求失败详情"
+        content={`\`\`\`text\n${errorDetail}\n\`\`\``}
+        meta="最近一次失败的完整错误原文"
+        onFileOpen={openTimelineFile}
+        showRaw={false}
+        onClose={() => setErrorDetail(undefined)}
+      />}
       <ExtensionUiModal />
     </div>
+    </ConversationCommentsProvider>
   )
 }

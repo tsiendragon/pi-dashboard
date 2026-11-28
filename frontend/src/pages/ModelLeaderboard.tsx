@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 import type { UsageModelSummary, UsageReport } from '@shared/usage'
 import type { TimingModelSummary, TimingReport } from '@shared/timing'
 import { MODEL_SCORES, SCORE_SNAPSHOT_DATE, SCORE_SOURCE_URL, type ModelScore } from '../data/modelScores'
+import { hasLocalMapping, needsCacheCaveat, ourModelsOf } from '../data/ourModels'
 
 function currentMonth(): string {
   const now = new Date()
@@ -50,10 +51,13 @@ const SORT_COLUMNS: { key: SortKey; label: string; hint: string; numeric: true }
   { key: 'terminalBench21', label: 'TB 2.1', hint: 'Terminal-Bench 2.1 胜率（%）', numeric: true },
 ]
 
-/** custom-gateway does not report cache tokens, so its inputs are all billed at full price and its unit price reads high. */
-function gatewayWithoutCache(match: ProviderMatch): boolean {
+/**
+ * 有些通道的账本不上报缓存 token，输入全按原价计费、单价偏高；
+ * 具体是哪些通道由本地配置的 `_noCacheAccounting` 决定，源码里不写死。
+ */
+function channelWithoutCache(match: ProviderMatch): boolean {
   const usage = match.usage
-  return !!usage && match.key.startsWith('custom-gateway/') && usage.inputTokens > 0 && usage.cacheReadTokens + usage.cacheWriteTokens === 0
+  return !!usage && needsCacheCaveat(match.key) && usage.inputTokens > 0 && usage.cacheReadTokens + usage.cacheWriteTokens === 0
 }
 
 function scoreValue(row: LeaderRow, key: SortKey): number | undefined {
@@ -92,7 +96,7 @@ function SummaryCard({ label, value, hint }: { label: string; value: string; hin
 
 export default function ModelLeaderboard() {
   const [month, setMonth] = useState(currentMonth)
-  const [onlyOurs, setOnlyOurs] = useState(true)
+  const [onlyOurs, setOnlyOurs] = useState(() => hasLocalMapping())
   const [query, setQuery] = useState('')
   const [sortKey, setSortKey] = useState<SortKey>('intelligenceIndex')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
@@ -134,7 +138,7 @@ export default function ModelLeaderboard() {
     const usageByKey = new Map((usage?.models ?? []).map(m => [m.key, m]))
     const timingByKey = new Map((timing?.models ?? []).map(m => [m.key, m]))
     return MODEL_SCORES.map(score => {
-      const matches: ProviderMatch[] = score.ourModels.map(key => ({
+      const matches: ProviderMatch[] = ourModelsOf(score.slug).map(key => ({
         key,
         usage: usageByKey.get(key),
         timing: timingByKey.get(key),
@@ -152,7 +156,7 @@ export default function ModelLeaderboard() {
 
   const visibleRows = useMemo(() => {
     let list = rows
-    if (onlyOurs) list = list.filter(row => row.score.ourModels.length > 0)
+    if (onlyOurs) list = list.filter(row => row.matches.length > 0)
     const q = query.trim().toLowerCase()
     if (q) list = list.filter(row => row.score.name.toLowerCase().includes(q) || row.score.creator.toLowerCase().includes(q))
     const dir = sortDir === 'desc' ? -1 : 1
@@ -170,7 +174,7 @@ export default function ModelLeaderboard() {
   const summary = useMemo(() => {
     const withScore = rows.filter(r => r.score.terminalBench40 !== undefined)
     const top = [...withScore].sort((a, b) => (b.score.terminalBench40 ?? 0) - (a.score.terminalBench40 ?? 0))[0]
-    const oursTop = [...withScore.filter(r => r.score.ourModels.length > 0)].sort((a, b) => (b.score.terminalBench40 ?? 0) - (a.score.terminalBench40 ?? 0))[0]
+    const oursTop = [...withScore.filter(r => r.matches.length > 0)].sort((a, b) => (b.score.terminalBench40 ?? 0) - (a.score.terminalBench40 ?? 0))[0]
     const bestValue = [...rows.filter(r => r.valuePerDollar > 0)].sort((a, b) => b.valuePerDollar - a.valuePerDollar)[0]
     return { top, oursTop, bestValue }
   }, [rows])
@@ -280,7 +284,7 @@ export default function ModelLeaderboard() {
                         <td className="py-2 pr-2 text-muted">{index + 1}</td>
                         <td className="py-2 pr-3">
                           <div className="font-medium text-text">{row.score.name}</div>
-                          <div className="text-muted">{row.score.creator}{row.score.ourModels.length > 0 && <span className="ml-1.5 text-accent">· 已启用</span>}</div>
+                          <div className="text-muted">{row.score.creator}{row.matches.length > 0 && <span className="ml-1.5 text-accent">· 已启用</span>}</div>
                         </td>
                         <td className="py-2 pr-3 text-muted">{row.score.releaseDate ?? '—'}</td>
                         <td className="py-2 pr-3 text-text-strong font-medium">{row.score.terminalBench40 !== undefined ? <ScoreBar value={row.score.terminalBench40} /> : '—'}</td>
@@ -290,7 +294,7 @@ export default function ModelLeaderboard() {
                         <td className="py-2 pr-3 text-text">{row.costUsd > 0 ? formatCost(row.costUsd) : '—'}</td>
                         <td className="py-2 pr-3 text-text">
                           {row.effectiveUsdPerM > 0 ? `$${row.effectiveUsdPerM.toFixed(2)}/M` : '—'}
-                          {row.matches.some(gatewayWithoutCache) && <span className="ml-0.5 text-muted" title="custom-gateway 未上报缓存用量，输入全按原价计算，单价偏高">†</span>}
+                          {row.matches.some(channelWithoutCache) && <span className="ml-0.5 text-muted" title="该通道未上报缓存用量，输入全按原价计算，单价偏高">†</span>}
                         </td>
                         <td className="py-2 pr-3 text-text">{row.outputSpeed > 0 ? `${row.outputSpeed.toFixed(1)} tok/s` : '—'}</td>
                         <td className="py-2 text-text">{row.valuePerDollar > 0 ? row.valuePerDollar.toFixed(1) : '—'}</td>
@@ -342,7 +346,7 @@ export default function ModelLeaderboard() {
             分数来源 <a href={SCORE_SOURCE_URL} target="_blank" rel="noreferrer" className="text-accent hover:underline">Artificial Analysis</a>（{SCORE_SNAPSHOT_DATE} 快照，静态数据，随本仓库更新）；
             Terminal-Bench 4.0 与 FrontierCode 为 agentic coding 方向评测；「—」表示无数据。
             成本 / 单价 / 速度列来自本机 usage 与 timing 账本（{month}），同一模型可能合并多个 provider 通道。
-            † 表示 custom-gateway 通道未上报缓存用量，输入全按原价计算，单价偏高，与 Azure 通道不能直接比较。
+            † 表示该通道未上报缓存用量，输入全按原价计算，单价偏高，与上报缓存的通道不能直接比较。
           </p>
         </section>
       </div>

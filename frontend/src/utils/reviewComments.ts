@@ -15,6 +15,16 @@ export function normalizeQuote(raw: string | null | undefined): string | undefin
   return `${flat.slice(0, MAX_QUOTE_CHARS - 1)}…`
 }
 
+/** Zero-based occurrence of a selected quote after the text preceding its range. */
+export function quoteOccurrenceBefore(prefix: string, quote: string): number {
+  const before = prefix.replace(/\s+/g, ' ').trim()
+  const needle = quote.replace(/…$/, '').replace(/\s+/g, ' ').trim()
+  if (!needle) return 0
+  let occurrence = 0
+  for (let at = before.indexOf(needle); at >= 0; at = before.indexOf(needle, at + needle.length)) occurrence++
+  return occurrence
+}
+
 /** Human-readable line reference shared by the UI and the agent message. */
 export function formatLineRef(comment: Pick<Comment, 'startLine' | 'endLine'>): string {
   return comment.startLine === comment.endLine
@@ -160,8 +170,23 @@ export function stripMd(line: string): string {
  * Preview mode renders markdown/code, so the selection is matched against the
  * raw content first and then against markdown-stripped source lines.
  */
-export function resolveSelectionToLines(content: string, selText: string): { startLine: number; endLine: number } {
+export function resolveSelectionToLines(content: string, selText: string, occurrence?: number): { startLine: number; endLine: number } {
   const lines = content.split('\n')
+  if (occurrence !== undefined) {
+    let rendered = ''
+    const lineAt: number[] = []
+    for (const [index, line] of lines.entries()) {
+      const text = stripMd(line).replace(/\s+/g, ' ').trim()
+      if (!text) continue
+      if (rendered) { rendered += ' '; lineAt.push(index + 1) }
+      rendered += text.toLowerCase()
+      for (let offset = 0; offset < text.length; offset++) lineAt.push(index + 1)
+    }
+    const needle = selText.replace(/\s+/g, ' ').trim().toLowerCase()
+    let at = needle ? rendered.indexOf(needle) : -1
+    for (let index = 0; index < occurrence && at >= 0; index++) at = rendered.indexOf(needle, at + needle.length)
+    if (at >= 0) return { startLine: lineAt[at], endLine: lineAt[at + needle.length - 1] }
+  }
   let startLine = 1
   let endLine = 1
   const needle = selText.split('\n').map(l => l.trim()).filter(Boolean)[0]?.toLowerCase() || ''

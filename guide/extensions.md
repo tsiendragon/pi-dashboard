@@ -86,6 +86,10 @@ pi install /abs/path/to/pi-tsien-extension/packages/pi-tsien-memory
 `pi-tsien-usage-analytics`
 
 > 因此**要装齐 25 个扩展，优先用 §2.2 的 git 伞形包**；只挑已发布的几个才用 §2.1 的 npm。
+>
+> 上面的口径是 2026-09-26 快照。之后新增的 `pi-tsien-big-path-guard`（拦 `/mnt` 大目录上的无界
+> 递归遍历，防命令行挂到超时）不在该统计里，也尚未发布 npm；`config/extensions.standalone.json`
+> 同样仍是 25 个包。
 
 （发布方补发未上架的包：`npm run publish:packages`，断点续发，已发布的自动跳过。）
 

@@ -15,6 +15,8 @@ export interface Comment {
   createdAt: string
   /** Sentence the comment was written on, so the agent sees the exact text it targets. */
   quote?: string
+  /** Zero-based occurrence of the quoted sentence in the source. */
+  occurrence?: number
   /** For non-text files: page number, paragraph index, cell ref, etc. */
   anchor?: string
 }

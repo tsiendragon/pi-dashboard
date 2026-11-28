@@ -36,6 +36,10 @@ flock -n 9 || exit 0
 [[ "${PI_LARK_GATEWAY:-on}" == "off" ]] && exit 0
 [[ -f "$RUN_DIR/lark-accounts.json" ]] || exit 0
 
+# Settings → Lark switch: `enabled: false` means the user turned it off on purpose.
+enabled="$(node -e 'try{process.stdout.write(require(process.argv[1]).enabled===false?"off":"on")}catch{process.stdout.write("off")}' "$RUN_DIR/lark-accounts.json" 2>/dev/null || echo off)"
+[[ "$enabled" == "on" ]] || exit 0
+
 # --- resource guard ----------------------------------------------------------
 # Orphaned session buses (parent gone, PPID=1) each hold an inotify instance;
 # 8k of them once starved fs.watch and took the gateway down.

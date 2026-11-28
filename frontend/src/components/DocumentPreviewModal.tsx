@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
 import DOMPurify from 'dompurify'
+import { createPortal } from 'react-dom'
 import hljs from 'highlight.js/lib/core'
 import javascript from 'highlight.js/lib/languages/javascript'
 import typescript from 'highlight.js/lib/languages/typescript'
@@ -9,6 +10,7 @@ import json from 'highlight.js/lib/languages/json'
 import yaml from 'highlight.js/lib/languages/yaml'
 import xml from 'highlight.js/lib/languages/xml'
 import MarkdownRenderer from './MarkdownRenderer'
+import CommentedContent from './CommentedContent'
 
 const HtmlRenderer = lazy(() => import('./renderers/HtmlRenderer'))
 import InlineComments from './InlineComments'
@@ -105,7 +107,7 @@ export interface DocumentPreviewModalProps {
   /** Commenting is available when the caller supplies the comment handlers. */
   comments?: Comment[]
   currentVersion?: number
-  onAddComment?: (startLine: number, endLine: number, content: string, quote?: string) => void
+  onAddComment?: (startLine: number, endLine: number, content: string, quote?: string, occurrence?: number) => void
   onEditComment?: (id: string, content: string) => void
   onDeleteComment?: (id: string) => void
   onReviewComments?: () => void
@@ -113,7 +115,6 @@ export interface DocumentPreviewModalProps {
 
 export default function DocumentPreviewModal({ filePath, content, loading = false, error = null, onClose, comments = [], currentVersion, onAddComment, onEditComment, onDeleteComment, onReviewComments }: DocumentPreviewModalProps) {
   const closeRef = useRef<HTMLButtonElement>(null)
-  const commentsRef = useRef<HTMLDivElement>(null)
   const [copied, setCopied] = useState(false)
   const [activeInputRange, setActiveInputRange] = useState<CommentTarget | null>(null)
   const markdown = isMarkdownPath(filePath)
@@ -126,18 +127,14 @@ export default function DocumentPreviewModal({ filePath, content, loading = fals
   useEffect(() => { setHtmlView('preview') }, [filePath])
   const showRenderedHtml = html && htmlView === 'preview' && !loading && !error
   const commenting = Boolean(onAddComment) && !loading && !error && !showRenderedHtml
-  const { contextMenu, clampedMenuStyle, handleContextMenu, closeContextMenu } = useCommentSelection(content)
+  const visibleComments = currentVersion === undefined ? comments : comments.filter(comment => comment.version === currentVersion)
+  const markerComments = onEditComment && onDeleteComment ? visibleComments : []
+  const { contextMenu, clampedMenuStyle, handleContextMenu, handleMouseDown, handleMouseUp, closeContextMenu } = useCommentSelection(content)
 
   const handleAddComment = useCallback((startLine: number, endLine: number, text: string) => {
-    onAddComment?.(startLine, endLine, text, activeInputRange?.quote)
+    onAddComment?.(startLine, endLine, text, activeInputRange?.quote, activeInputRange?.occurrence)
     setActiveInputRange(null)
   }, [onAddComment, activeInputRange])
-
-  // The comment input lives at the end of the footer, so reveal it when it opens.
-  useEffect(() => {
-    const footer = commentsRef.current
-    if (activeInputRange && footer) footer.scrollTop = footer.scrollHeight
-  }, [activeInputRange])
 
   const handleCopy = useCallback(async () => {
     if (await copyText(content)) {
@@ -153,7 +150,10 @@ export default function DocumentPreviewModal({ filePath, content, loading = fals
   useEffect(() => {
     closeRef.current?.focus()
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCloseRef.current()
+      if (event.key !== 'Escape') return
+      const target = event.target
+      if (target instanceof HTMLElement && (target.tagName === 'TEXTAREA' || target.closest('[data-quote-ui]'))) return
+      onCloseRef.current()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -196,14 +196,26 @@ export default function DocumentPreviewModal({ filePath, content, loading = fals
           >⬇ 下载</a>
           <button ref={closeRef} type="button" aria-label="Close document preview" className="ml-1 shrink-0 rounded border border-border bg-transparent px-2 py-1 text-meta text-muted cursor-pointer hover:border-danger hover:text-danger" onClick={onClose}>✕</button>
         </header>
-        <div className="min-h-0 flex-1 overflow-auto p-4" onContextMenu={commenting ? handleContextMenu : undefined}>
+        <div
+          className="min-h-0 flex-1 overflow-auto p-4"
+          onContextMenu={commenting ? handleContextMenu : undefined}
+          onMouseDown={commenting ? handleMouseDown : undefined}
+          onMouseUp={commenting ? handleMouseUp : undefined}
+        >
           {loading ? (
             <div className="flex min-h-32 items-center justify-center text-sm text-muted">Loading…</div>
           ) : error ? (
             <div className="rounded-md border border-danger bg-danger-subtle px-3 py-2 text-sm text-danger">{error}</div>
           ) : markdown ? (
             <div className="msg-content text-sm leading-relaxed text-text">
-              <MarkdownRenderer content={content} baseFilePath={filePath} />
+              <CommentedContent
+                comments={markerComments}
+                onEdit={(id, text) => onEditComment?.(id, text)}
+                onDelete={id => onDeleteComment?.(id)}
+                sourceText={content}
+              >
+                <MarkdownRenderer content={content} baseFilePath={filePath} />
+              </CommentedContent>
             </div>
           ) : showRenderedHtml ? (
             // The modal section is auto-height, so the iframe needs an explicit
@@ -215,18 +227,21 @@ export default function DocumentPreviewModal({ filePath, content, loading = fals
             </div>
           ) : (
             <div className="rounded-md border border-border bg-bg-elevated p-3">
-              <HighlightedSource content={content} language={language} />
+              <CommentedContent
+                comments={markerComments}
+                onEdit={(id, text) => onEditComment?.(id, text)}
+                onDelete={id => onDeleteComment?.(id)}
+                sourceText={content}
+              >
+                <HighlightedSource content={content} language={language} />
+              </CommentedContent>
             </div>
           )}
         </div>
-        {commenting && (activeInputRange || comments.length > 0) && (
-          // shrink-0 keeps the comment input at its content height — as a shrinkable
-          // flex item inside the auto-height modal it was collapsing to ~25px and
-          // scrolling the input out of view. The cap is viewport-relative because a
-          // percentage max-height does not resolve against an auto-height parent.
-          <div ref={commentsRef} className="shrink-0 max-h-[40vh] overflow-auto border-t border-border px-2 py-1">
+        {commenting && (activeInputRange || visibleComments.length > 0) && (
+          <div className="shrink-0 border-t border-border px-2 py-1">
             <InlineComments
-              comments={comments}
+              comments={visibleComments}
               currentVersion={currentVersion}
               activeInputRange={activeInputRange}
               onAdd={handleAddComment}
@@ -237,9 +252,10 @@ export default function DocumentPreviewModal({ filePath, content, loading = fals
             />
           </div>
         )}
-        {contextMenu && (
+        {contextMenu && createPortal(
           <div
-            className="fixed z-50 min-w-[160px] rounded-md border border-border bg-bg-elevated py-1 shadow-lg"
+            data-quote-ui
+            className="fixed z-[75] w-[min(248px,calc(100vw-24px))] min-w-[160px] rounded-md border border-border bg-bg-elevated py-1 shadow-lg"
             style={clampedMenuStyle}
             onMouseDown={event => event.stopPropagation()}
           >
@@ -248,7 +264,8 @@ export default function DocumentPreviewModal({ filePath, content, loading = fals
               className="flex w-full cursor-pointer items-center gap-2 border-none bg-transparent px-3 py-1.5 text-left font-body text-body-s text-text hover:bg-bg-hover"
               onClick={() => { setActiveInputRange(contextMenu.target); closeContextMenu() }}
             >💬 Add Comment</button>
-          </div>
+          </div>,
+          document.body,
         )}
       </section>
     </div>
