@@ -186,7 +186,7 @@ If the extension auto-accepts a candidate on evidence (verified tool result, con
 
 Register the repositories you work in. Each entry stores an absolute path, kept in `~/.pi/dashboard.json`.
 
-Each row shows branch, ahead/behind counts, and uncommitted/unpushed change counts, with quick actions: Graph (commit graph), Live Pi, GitHub, Fetch. Filter by tag (e.g. #platform, #task, #example-doc).
+Each row shows branch, ahead/behind counts, and uncommitted/unpushed change counts, with quick actions: Graph (commit graph), Live Pi, GitHub, Fetch. Filter by tag (e.g. #platform, #task, #docs).
 
 Each card also shows the raw `origin` URL plus its derived `ssh` and `https` forms (each with a copy button), and the commit identity in effect (`user.name` / `user.email`), highlighted when missing. A repo with no remote reads “无远端（只在本地使用）” and is not counted as needing attention.
 

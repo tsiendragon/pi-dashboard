@@ -48,7 +48,7 @@ describe('pastedFileRef', () => {
     expect(pastedFileRef({ text: '/tmp/config.json' })).toBeNull()
     expect(pastedFileRef({ text: '~/notes/todo.md' })).toBeNull()
     expect(pastedFileRef({ text: './docs/a.md' })).toBeNull()
-    expect(pastedFileRef({ text: '/home/you/repos/my-taskspace/tasks/vision/example-doc-visual-ssl/example-doc-visual-ssl-pretrain' })).toBeNull()
+    expect(pastedFileRef({ text: '/home/you/repos/my-taskspace/tasks/vision/demo-visual-ssl/demo-visual-ssl-pretrain' })).toBeNull()
     expect(pastedFileRef({ text: '~/workspace' })).toBeNull()
   })
 

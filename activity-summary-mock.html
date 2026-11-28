@@ -158,7 +158,7 @@
           { label: '检查代码变更', detail: 'git', status: 'done' },
           { label: '执行命令', detail: 'ls -la data/', status: 'done' },
           { label: '调用外部工具', detail: 'git', status: 'done' },
-          { label: '读取文件', detail: 'journal-delivery.md', path: '/repo/tasks/example-doc/journal-delivery.md', status: 'done' },
+          { label: '读取文件', detail: 'journal-delivery.md', path: '/repo/tasks/demo/journal-delivery.md', status: 'done' },
           { label: '整理遗留问题', detail: '2 条', status: 'done' },
         ],
         replies: [
@@ -166,7 +166,7 @@
             kind: 'final',
             related: [],
             text: '<p><strong>当前状态</strong>：三块工作都停在收尾阶段。</p>'
-              + '<ul><li>数据：26 国候选已生成，临时 review 集已上传 DataHub。</li>'
+              + '<ul><li>数据：26 国候选已生成，临时 review 集已上传 DataStore。</li>'
               + '<li>门禁：机器与 API 两道都没有阻断，A/B 双审还剩 4 条未过。</li>'
               + '<li>审计：108 个缺失的预测文件集中在 14 个国家，需要重跑补齐。</li></ul>'
               + '<p>下一步建议先重跑缺失预测，再一次性 review。</p>',
@@ -176,28 +176,28 @@
       {
         startedAt: '2026-10-08 14:46:19',
         status: 'running',
-        title: '引用（来自你的回复）：> 26 国候选生成 + 机器/API 门禁 + A/B 双审都已完成；26 个临时 review 集已上传 DataHub（eu27_<cc>_carddesc_user_review_tmp，610 行）…',
+        title: '引用（来自你的回复）：> 26 国候选生成 + 机器/API 门禁 + A/B 双审都已完成；26 个临时 review 集已上传 DataStore（eu27_<cc>_cardspec_user_review_tmp，610 行）…',
         sourceLabel: '用户请求',
-        lastSummary: '先核对 DataHub 上的 26 个临时 review 集。',
+        lastSummary: '先核对 DataStore 上的 26 个临时 review 集。',
         plan: {
-          lines: [{ text: '先逐个比对本地 review 集和 DataHub 上的登记记录，确认没有漏传；缺哪个补哪个。', related: ['搜索代码或文件：carddesc_user_review', '运行脚本：audit_review_sets.py'] }],
+          lines: [{ text: '先逐个比对本地 review 集和 DataStore 上的登记记录，确认没有漏传；缺哪个补哪个。', related: ['搜索代码或文件：cardspec_user_review', '运行脚本：audit_review_sets.py'] }],
           items: [],
         },
         steps: [
           { label: '执行命令', detail: 'rg --files -g "eu27_*"', status: 'done' },
-          { label: '搜索代码或文件', detail: 'carddesc_user_review', status: 'done' },
+          { label: '搜索代码或文件', detail: 'cardspec_user_review', status: 'done' },
           { label: '执行命令', detail: 'wc -l review/*.csv', status: 'done' },
           { label: '运行脚本', detail: 'audit_review_sets.py', status: 'done' },
           { label: '执行命令', detail: 'git status --short', status: 'done' },
           { label: '搜索代码或文件', detail: 'user_review_tmp', status: 'done' },
-          { label: '调用外部工具', detail: 'DataHub', status: 'running' },
-          { label: '调用外部工具', detail: 'DataHub', status: 'running' },
+          { label: '调用外部工具', detail: 'DataStore', status: 'running' },
+          { label: '调用外部工具', detail: 'DataStore', status: 'running' },
         ],
         replies: [
           {
             kind: 'commentary',
-            related: ['搜索代码或文件：carddesc_user_review', '运行脚本：audit_review_sets.py', '调用外部工具：DataHub'],
-            text: '<p>26 个临时 review 集都在本地，行数合计 610；现在逐国比对 DataHub 的登记记录，确认没有漏传。</p>',
+            related: ['搜索代码或文件：cardspec_user_review', '运行脚本：audit_review_sets.py', '调用外部工具：DataStore'],
+            text: '<p>26 个临时 review 集都在本地，行数合计 610；现在逐国比对 DataStore 的登记记录，确认没有漏传。</p>',
           },
         ],
       },

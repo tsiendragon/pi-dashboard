@@ -122,7 +122,7 @@ Registry rows plus a live probe result for each. Does not require browser auth.
   "services": [
     {
       "id": "presentation-center",
-      "label": "Presentation Center",
+      "label": "Demo Console",
       "group": "本机",
       "canStart": true,
       "canStop": true,
@@ -143,7 +143,7 @@ Runs the registered command for that id. Detached spawn for `start`; `stop` pref
 
 **Response:**
 ```json
-{ "ok": true, "action": "start", "pid": 12345, "logPath": "~/.pi/logs/services/example-doc-monitor.log", "status": { "status": "up", "httpStatus": 200 } }
+{ "ok": true, "action": "start", "pid": 12345, "logPath": "~/.pi/logs/services/demo-monitor.log", "status": { "status": "up", "httpStatus": 200 } }
 ```
 
 #### `GET /api/services/:id/logs?lines=120`

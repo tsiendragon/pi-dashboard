@@ -2,7 +2,7 @@
 
 一屏看清本机上各个服务「有没有在应答」：状态灯、HTTP 码、延迟、页面链接，以及能直接点的启动 / 停止 / 重启。
 
-**先说清能力边界**：这个页面只能操作**运行 dashboard 的那台机器**上的进程。别的机器上的服务（例如服务主机上的 DataHub / ModelCenter / CardLib）只能显示探测结果和链接，不能启停——跨机执行需要额外的远程执行器，当前没有做。
+**先说清能力边界**：这个页面只能操作**运行 dashboard 的那台机器**上的进程。别的机器上的服务（例如服务主机上的 DataStore / ModelStore / CardRepo）只能显示探测结果和链接，不能启停——跨机执行需要额外的远程执行器，当前没有做。
 
 ---
 
@@ -16,7 +16,7 @@
   "services": [
     {
       "id": "presentation-center",
-      "label": "Presentation Center",
+      "label": "Demo Console",
       "group": "本机",
       "cwd": "/path/to/presentation-center",
       "start": ["bash", "scripts/start.sh"],
@@ -127,7 +127,7 @@ cd /path/to/pi-dashboard && ./run.sh
 
 想固定某个地址就填 `webuiPublic`，它永远优先。
 
-> 注意：被探测的服务必须监听 `0.0.0.0` 才能从网关访问。只监听 `127.0.0.1` 的服务（默认配置下的 XDoc Monitor 就是这样）只能在本机或自建 SSH 隧道里打开——不要为了能点开就把无鉴权的服务改成 `0.0.0.0`。
+> 注意：被探测的服务必须监听 `0.0.0.0` 才能从网关访问。只监听 `127.0.0.1` 的服务（默认配置下的 Demo Monitor 就是这样）只能在本机或自建 SSH 隧道里打开——不要为了能点开就把无鉴权的服务改成 `0.0.0.0`。
 
 ---
 
