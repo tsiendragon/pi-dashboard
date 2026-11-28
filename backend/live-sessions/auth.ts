@@ -79,7 +79,7 @@ function isInternalGatewayOrigin(origin: URL, request: HeaderSource): boolean {
   const forwardedProto = firstHeaderValue(request.headers['x-forwarded-proto'])?.toLowerCase()
   const expectedProtocol = forwardedProto === 'http' ? 'http:' : 'https:'
   if (origin.protocol !== expectedProtocol) return false
-  const match = origin.hostname.match(/^\d+-proxy-(\d+)\.internal-gateway-[a-z0-9-]+\.data\.aliyuncs\.com$/i)
+  const match = origin.hostname.match(/^\d+-proxy-(\d+)\.gateway-[a-z0-9-]+\.data\.aliyuncs\.com$/i)
   if (!match) return false
   const targetPort = match[1]
   const requestPort = hostPort(request.headers.host)

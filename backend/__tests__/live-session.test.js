@@ -556,21 +556,21 @@ describe('LiveSession browser routes', () => {
       forwarded: 'for=192.0.2.1;proto=https;host="forwarded.example.test"',
     } }, true)).toBe(true)
     expect(auth.isOriginAllowed({ headers: {
-      origin: 'https://375-proxy-7777.internal-gateway-cn-hongkong.data.aliyuncs.com',
-      host: 'InternalGateway-worker.internal:7777',
+      origin: 'https://375-proxy-7777.gateway-cn-hongkong.data.aliyuncs.com',
+      host: 'worker.internal:7777',
     } }, true)).toBe(true)
     expect(auth.isOriginAllowed({ headers: {
-      origin: 'https://375-proxy-9999.internal-gateway-cn-hongkong.data.aliyuncs.com',
-      host: 'InternalGateway-worker.internal:7777',
+      origin: 'https://375-proxy-9999.gateway-cn-hongkong.data.aliyuncs.com',
+      host: 'worker.internal:7777',
     } }, true)).toBe(false)
     expect(auth.isOriginAllowed({ headers: {
-      origin: 'http://375-proxy-7777.internal-gateway-cn-hongkong.data.aliyuncs.com',
-      host: 'InternalGateway-worker.internal:7777',
+      origin: 'http://375-proxy-7777.gateway-cn-hongkong.data.aliyuncs.com',
+      host: 'worker.internal:7777',
       'x-forwarded-proto': 'http',
     } }, true)).toBe(true)
     const strippedOriginRequest = { headers: {
-      referer: 'https://375-proxy-7777.internal-gateway-cn-hongkong.data.aliyuncs.com/live-sessions',
-      host: '375-proxy-7777.internal-gateway-cn-hongkong.data.aliyuncs.com',
+      referer: 'https://375-proxy-7777.gateway-cn-hongkong.data.aliyuncs.com/live-sessions',
+      host: '375-proxy-7777.gateway-cn-hongkong.data.aliyuncs.com',
       'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'x-forwarded-proto': 'http',
     } }
     expect(auth.isOriginAllowed(strippedOriginRequest, true)).toBe(true)
@@ -580,13 +580,13 @@ describe('LiveSession browser routes', () => {
     } }, true)).toBe(false)
     expect(auth.isOriginAllowed({ headers: {
       referer: 'https://attacker.example.test/live-sessions',
-      host: '375-proxy-7777.internal-gateway-cn-hongkong.data.aliyuncs.com',
+      host: '375-proxy-7777.gateway-cn-hongkong.data.aliyuncs.com',
       'sec-fetch-site': 'same-origin',
     } }, true)).toBe(false)
   })
 
   it('accepts an authenticated WebSocket upgrade when the gateway strips origin headers', async () => {
-    const base = await mkdtemp(path.join(os.tmpdir(), 'pi-live-auth-InternalGateway-'))
+    const base = await mkdtemp(path.join(os.tmpdir(), 'pi-live-auth-'))
     const tokenPath = path.join(base, 'live-control-token')
     const auth = new LiveSessionBrowserAuth({ tokenPath })
     cleanups.push(async () => { await auth.stop(); await rm(base, { recursive: true, force: true }) })
@@ -595,7 +595,7 @@ describe('LiveSession browser routes', () => {
     const result = await auth.authenticate(token, true)
     const cookie = result.setCookie.split(';', 1)[0]
     const headers = {
-      host: '375-proxy-7777.internal-gateway-cn-hongkong.data.aliyuncs.com',
+      host: '375-proxy-7777.gateway-cn-hongkong.data.aliyuncs.com',
       cookie,
       'x-forwarded-proto': 'http',
     }
@@ -665,7 +665,7 @@ describe('LiveSession browser routes', () => {
     socket.close()
     const proxySocket = new WebSocket(
       `ws://127.0.0.1:${address.port}/api/live-sessions/ws?ticket=${encodeURIComponent(ticket)}`,
-      { headers: { Host: '375-proxy-7777.internal-gateway-cn-hongkong.data.aliyuncs.com', 'X-Forwarded-Proto': 'http' } },
+      { headers: { Host: '375-proxy-7777.gateway-cn-hongkong.data.aliyuncs.com', 'X-Forwarded-Proto': 'http' } },
     )
     const proxyFirstFrame = await new Promise((resolve, reject) => {
       proxySocket.once('message', data => resolve(JSON.parse(String(data))))
