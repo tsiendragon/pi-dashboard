@@ -151,7 +151,7 @@
   </div>
 
   <div class="summary">
-    <div class="goal"><div class="lbl">当前目标</div><div class="t">训练 example-qwen v1.4 全量微调并跟踪评测结果</div></div>
+    <div class="goal"><div class="lbl">当前目标</div><div class="t">训练 demo-qwen v1.4 全量微调并跟踪评测结果</div></div>
     <div class="stat"><div class="n">43</div><div class="lbl">活动</div></div>
     <div class="stat"><div class="n" style="color:var(--ok)">37</div><div class="lbl">已完成</div></div>
     <div class="stat"><div class="n" style="color:var(--accent)">1</div><div class="lbl">进行中</div></div>
@@ -180,12 +180,12 @@
     <div class="item"><span class="dot run"></span>
       <div class="card run">
         <div class="head"><span>#43</span><span class="chip sched">⏰ 定时任务 · schedule-5</span><span class="time">10:13</span><span class="chip status run">进行中 · 2/3</span></div>
-        <div class="title">查 TaskGrid <code>example-v1.4-full-sft-001</code> 的训练进度</div>
+        <div class="title">查 集群平台 <code>demo-v1.4-full-sft-001</code> 的训练进度</div>
         <ul class="steps">
           <li class="step"><div class="row"><span class="ic ok">✓</span><b>搜索代码或文件</b><span class="cmd">rg -n "loss" logs/train.log</span><span class="dur">0.4s</span></div>
             <div class="files"><span class="file" data-f="log"><span class="op r">读</span><span class="p">…/loop_02/logs/train.log</span></span></div></li>
           <li class="step"><div class="row"><span class="ic ok">✓</span><b>查看目录</b><span class="cmd">ls …/stage_3_full_sft/loop_02</span><span class="dur">0.1s</span></div></li>
-          <li class="step"><div class="row"><span class="ic run"></span><b>执行命令</b><span class="cmd">tstatus example-v1.4-full-sft-001</span><span class="dur" style="color:var(--accent)">运行中 12s</span></div></li>
+          <li class="step"><div class="row"><span class="ic run"></span><b>执行命令</b><span class="cmd">status demo-v1.4-full-sft-001</span><span class="dur" style="color:var(--accent)">运行中 12s</span></div></li>
         </ul>
         <div class="notes">
           <div class="note"><span class="k">进度说明</span><span>评测结果 <code>metrics.json</code> 已生成，再看训练任务是否结束。</span><span class="len">32 字</span></div>
@@ -203,7 +203,7 @@
 </div></div>
 
 <div class="dock"><div class="inner">
-  <div class="live"><span class="pulse"></span>正在执行 <span class="tool">tstatus example-v1.4-full-sft-001</span><span class="t">12s</span></div>
+  <div class="live"><span class="pulse"></span>正在执行 <span class="tool">status demo-v1.4-full-sft-001</span><span class="t">12s</span></div>
   <div class="composer">
     <textarea rows="1" placeholder="给运行中的 Pi 补充说明，或输入 / 调用命令…"></textarea>
     <div class="bar">
@@ -231,7 +231,7 @@ const FILES = {
     '<span class="kw">import</span> json','<span class="kw">from</span> pathlib <span class="kw">import</span> Path','',
     '<span class="add">THRESHOLD = 0.85  <span class="c"># 字段置信度阈值</span></span>','','<span class="kw">def</span> score(pred, gold):']},
   cfg:{path:'configs/eval/v1.4.yaml',op:'w',meta:'YAML · 9 行',lines:[
-    'model: <span class="s">example-qwen-v1.4</span>','dataset: <span class="s">example_llm/ocr_gold_v7</span>','threshold: 0.85','batch_size: 32','output: <span class="s">…/loop_02/eval</span>']},
+    'model: <span class="s">demo-qwen-v1.4</span>','dataset: <span class="s">demo/ocr_gold_v7</span>','threshold: 0.85','batch_size: 32','output: <span class="s">…/loop_02/eval</span>']},
   out:{path:'…/stage_3_full_sft/loop_02/eval/metrics.json',op:'w',meta:'JSON · 新文件',lines:[
     '{','  <span class="s">"field_acc"</span>: 0.913,','  <span class="s">"doc_acc"</span>: 0.842,','  <span class="s">"samples"</span>: 4120','}']},
   log:{path:'…/stage_3_full_sft/loop_02/logs/train.log',op:'r',meta:'读取 · 末尾 5 行',lines:[
