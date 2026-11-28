@@ -1,4 +1,4 @@
-import type { RepoCommitDetail, RepoEntry, RepoGitStatus, RepoGraphPage, RepoView } from '@shared/repos'
+import type { RepoCommitDetail, RepoEntry, RepoFileDiff, RepoGitStatus, RepoGraphPage, RepoView } from '@shared/repos'
 
 export class RepoApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -34,7 +34,9 @@ export const repoApi = {
   graph: (id: string, scope: 'all' | 'head', cursor: number) =>
     request<RepoGraphResponse>(`/api/dash/repos/${encodeURIComponent(id)}/graph?scope=${scope}&cursor=${cursor}`),
   commit: (id: string, sha: string) =>
-    request<{ commit: RepoCommitDetail }>(`/api/dash/repos/${encodeURIComponent(id)}/commit/${sha}`).then(r => r.commit),
+    request<{ commit: RepoCommitDetail }>(`/api/dash/repos/${encodeURIComponent(id)}/commit/${encodeURIComponent(sha)}`).then(r => r.commit),
+  fileDiff: (id: string, sha: string, filePath: string) =>
+    request<{ diff: RepoFileDiff }>(`/api/dash/repos/${encodeURIComponent(id)}/commit/${encodeURIComponent(sha)}/diff?path=${encodeURIComponent(filePath)}`).then(r => r.diff),
 }
 
 export function relativeTime(seconds: number, now = Date.now()): string {

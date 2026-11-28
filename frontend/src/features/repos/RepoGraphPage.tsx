@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import type { RepoCommit, RepoCommitDetail, RepoGitStatus, RepoRef } from '@shared/repos'
+import type { RepoCommit, RepoCommitDetail, RepoFileDiff, RepoGitStatus, RepoRef } from '@shared/repos'
 import { Badge } from '../../components/ui'
+import DiffView from '../../components/DiffView'
 import { relativeTime, repoApi } from './api'
 import { layoutGraph } from './graphLayout'
 
@@ -49,6 +50,11 @@ export default function RepoGraphPage() {
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string>()
   const [detail, setDetail] = useState<RepoCommitDetail | null>(null)
+  const [detailError, setDetailError] = useState<string>()
+  const [selectedFile, setSelectedFile] = useState<string>()
+  const [fileDiff, setFileDiff] = useState<{ sha: string; path: string; diff: RepoFileDiff } | null>(null)
+  const [fileDiffLoading, setFileDiffLoading] = useState(false)
+  const [fileDiffError, setFileDiffError] = useState<string>()
   const [error, setError] = useState<string>()
   const [loading, setLoading] = useState(false)
 
@@ -66,14 +72,28 @@ export default function RepoGraphPage() {
     setLoading(false)
   }, [id, scope])
 
-  useEffect(() => { setCommits([]); setCursor(0); setSelected(undefined); setDetail(null); void loadPage(0, true) }, [loadPage])
+  useEffect(() => { setCommits([]); setCursor(0); setSelected(undefined); setDetail(null); setSelectedFile(undefined); setFileDiff(null); void loadPage(0, true) }, [loadPage])
 
   useEffect(() => {
-    if (!selected) { setDetail(null); return }
+    setDetail(null); setDetailError(undefined); setSelectedFile(undefined); setFileDiff(null); setFileDiffError(undefined)
+    if (!selected) return
     let cancelled = false
-    repoApi.commit(id, selected).then(next => { if (!cancelled) setDetail(next) }).catch(() => { if (!cancelled) setDetail(null) })
+    repoApi.commit(id, selected).then(next => { if (!cancelled) setDetail(next) }).catch(reason => {
+      if (!cancelled) setDetailError(reason instanceof Error ? reason.message : String(reason))
+    })
     return () => { cancelled = true }
   }, [id, selected])
+
+  useEffect(() => {
+    setFileDiff(null); setFileDiffError(undefined)
+    if (!selected || !selectedFile) { setFileDiffLoading(false); return }
+    let cancelled = false
+    setFileDiffLoading(true)
+    repoApi.fileDiff(id, selected, selectedFile).then(diff => { if (!cancelled) setFileDiff({ sha: selected, path: selectedFile, diff }) }).catch(reason => {
+      if (!cancelled) setFileDiffError(reason instanceof Error ? reason.message : String(reason))
+    }).finally(() => { if (!cancelled) setFileDiffLoading(false) })
+    return () => { cancelled = true }
+  }, [id, selected, selectedFile])
 
   const layout = useMemo(() => layoutGraph(commits), [commits])
   const width = Math.max(1, layout.laneCount) * LANE_W + 4
@@ -105,7 +125,7 @@ export default function RepoGraphPage() {
         <span className="text-body-s text-muted">已载入 {commits.length} 条提交</span>
       </div>
       {error && <div className="mx-6 mt-3 rounded-md border border-danger bg-danger-subtle px-3 py-2 text-danger text-body-s">{error}</div>}
-      <div className="flex-1 min-h-0 flex">
+      <div className="relative flex-1 min-h-0 flex">
         <div className="flex-1 min-w-0 overflow-auto">
           {commits.map((commit, index) => {
             const row = layout.rows[index]!
@@ -132,8 +152,9 @@ export default function RepoGraphPage() {
           {!loading && !error && commits.length === 0 && <div className="p-8 text-center text-muted text-sm">这个仓库还没有提交</div>}
         </div>
         {selected && (
-          <aside className="w-96 shrink-0 border-l border-border overflow-auto p-4 flex flex-col gap-2 text-body-s">
-            {detail ? <>
+          <aside className="w-[min(40rem,55vw)] max-w-[calc(100vw-2rem)] min-w-0 shrink-0 border-l border-border overflow-auto p-4 flex flex-col gap-2 text-body-s max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-10 max-md:w-[min(34rem,92vw)] max-md:bg-bg">
+            <button type="button" className={`${BTN} self-end md:hidden`} onClick={() => setSelected(undefined)}>关闭详情</button>
+            {detail?.hash === selected ? <>
               <div className="text-sm font-semibold text-text-strong break-words">{detail.subject}</div>
               {detail.body && <pre className="whitespace-pre-wrap text-muted font-body m-0">{detail.body}</pre>}
               <div className="text-muted">{detail.author} · {relativeTime(detail.time)}</div>
@@ -146,16 +167,27 @@ export default function RepoGraphPage() {
                 {webCommit && <a className={`${BTN} no-underline`} href={webCommit} target="_blank" rel="noreferrer">GitHub ↗</a>}
               </div>
               <div className="text-muted mt-2">改动文件 {detail.files.length}</div>
-              <ul className="m-0 p-0 list-none flex flex-col gap-0.5">
+              <ul className="m-0 p-0 list-none flex flex-col gap-0.5 max-h-48 overflow-auto">
                 {detail.files.map(file => (
-                  <li key={file.path} className="flex gap-2 font-mono">
-                    <span className="truncate flex-1" title={file.path}>{file.path}</span>
-                    <span className="text-ok">{file.added === null ? 'bin' : `+${file.added}`}</span>
-                    <span className="text-danger">{file.deleted === null ? '' : `-${file.deleted}`}</span>
+                  <li key={file.path}>
+                    <button type="button" aria-pressed={selectedFile === file.path} onClick={() => setSelectedFile(file.path)} title={file.path}
+                      className={`w-full flex gap-2 px-1.5 py-1 text-left font-mono cursor-pointer rounded ${selectedFile === file.path ? 'bg-accent-subtle text-text-strong' : 'bg-transparent text-text hover:bg-bg-hover'} focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent`}>
+                      <span className="truncate flex-1 min-w-0">{file.path}</span>
+                      <span className="text-ok shrink-0">{file.added === null ? '二进制' : `+${file.added}`}</span>
+                      <span className="text-danger shrink-0">{file.deleted === null ? '' : `-${file.deleted}`}</span>
+                    </button>
                   </li>
                 ))}
               </ul>
-            </> : <div className="text-muted">加载中…</div>}
+              {selectedFile && <section className="mt-2 min-h-48 border border-border rounded-md overflow-hidden flex flex-col" aria-label={`文件差异：${selectedFile}`}>
+                {fileDiffLoading ? <div role="status" className="p-3 text-muted">正在加载 {selectedFile}…</div>
+                  : fileDiffError ? <div role="alert" className="p-3 text-danger break-words">无法读取差异：{fileDiffError}</div>
+                  : fileDiff?.sha === selected && fileDiff.path === selectedFile && fileDiff.diff.isBinary ? <div className="p-3 text-muted">这是二进制文件，没有可显示的逐行差异。</div>
+                  : fileDiff?.sha === selected && fileDiff.path === selectedFile ? <DiffView oldContent={fileDiff.diff.oldContent} newContent={fileDiff.diff.newContent} oldLabel="提交前" newLabel="提交后" onClose={() => { setSelectedFile(undefined); setFileDiff(null) }} />
+                  : fileDiffError ? <div role="alert" className="p-3 text-danger break-words">无法读取差异：{fileDiffError}</div>
+                  : null}
+              </section>}
+            </> : detailError ? <div role="alert" className="text-danger break-words">无法读取提交：{detailError}</div> : <div role="status" className="text-muted">加载中…</div>}
           </aside>
         )}
       </div>

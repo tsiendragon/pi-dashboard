@@ -7,7 +7,7 @@
  */
 import { promisify } from 'util'
 import type {
-  RepoCommit, RepoCommitDetail, RepoCommitFile, RepoGitStatus, RepoGraphPage, RepoRef,
+  RepoCommit, RepoCommitDetail, RepoCommitFile, RepoFileDiff, RepoGitStatus, RepoGraphPage, RepoRef,
 } from '../../shared/src/repos.js'
 
 const GIT_TIMEOUT_MS = 10_000
@@ -154,7 +154,7 @@ export const SHA_PATTERN = /^[0-9a-f]{7,40}$/
 export async function repoCommit(cwd: string, sha: string): Promise<RepoCommitDetail> {
   if (!SHA_PATTERN.test(sha)) throw new Error('invalid_sha')
   const format = ['%H', '%P', '%an', '%ae', '%ct', '%s', '%b'].join(SEP) + END
-  const out = await git(cwd, ['show', '--no-color', '--numstat', '--no-renames', `--format=${format}`, sha])
+  const out = await git(cwd, ['show', '--diff-merges=first-parent', '--no-color', '--numstat', '--no-renames', `--format=${format}`, sha])
   const [head, rest = ''] = out.split(END)
   const [hash, parents, author, email, time, subject, ...body] = head!.split(SEP)
   const files: RepoCommitFile[] = rest.split('\n').filter(Boolean).map(line => {
@@ -165,6 +165,55 @@ export async function repoCommit(cwd: string, sha: string): Promise<RepoCommitDe
     hash: hash!, parents: parents ? parents.split(' ').filter(Boolean) : [], author: author ?? '', email: email ?? '',
     time: Number(time) || 0, subject: subject ?? '', body: body.join(SEP).trim(), files,
   }
+}
+
+const FILE_DIFF_MAX_BYTES = 2 * 1024 * 1024
+const FILE_DIFF_TIMEOUT_MS = 15_000
+const PATH_MAX_LENGTH = 4096
+
+/** Read a bounded text diff without interpreting the revision or path through a shell. */
+export async function repoFileDiff(cwd: string, sha: string, filePath: string): Promise<RepoFileDiff> {
+  if (!SHA_PATTERN.test(sha)) throw new Error('invalid_sha')
+  if (!filePath || filePath.length > PATH_MAX_LENGTH || filePath.includes('\0') || filePath.startsWith('/') || filePath.split('/').includes('..')) throw new Error('invalid_path')
+
+  const commitLine = (await git(cwd, ['rev-list', '--parents', '-n', '1', sha])).trim().split(/\s+/)
+  const firstParent = commitLine[1]
+  const args = firstParent
+    ? ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-prefix', '--unified=999999', firstParent, sha, '--', filePath]
+    : ['--literal-pathspecs', 'show', '--root', '--diff-merges=first-parent', '--no-ext-diff', '--no-textconv', '--no-color', '--format=', '--no-renames', '--no-prefix', '--unified=999999', sha, '--', filePath]
+  const { execFile } = await import('child_process')
+  const run = promisify(execFile)
+  let stdout: Buffer
+  try {
+    const result = await run('git', ['-C', cwd, ...args], {
+      timeout: FILE_DIFF_TIMEOUT_MS,
+      maxBuffer: FILE_DIFF_MAX_BYTES,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+      encoding: 'buffer',
+    })
+    stdout = Buffer.from(result.stdout)
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new Error('diff_too_large')
+    throw error
+  }
+  const diff = stdout.toString('utf8')
+  const chunks = diff.match(/^diff --git .*$/gm) ?? []
+  if (!diff || !chunks.length) return { oldContent: '', newContent: '', isBinary: false }
+  if (chunks.length !== 1) throw new Error('ambiguous_path')
+
+  const content = diff.slice(diff.indexOf('\n') + 1)
+  if (/^(?:GIT binary patch|Binary files )/m.test(diff)) return { oldContent: '', newContent: '', isBinary: true }
+  const oldLines: string[] = []
+  const newLines: string[] = []
+  let inHunk = false
+  for (const line of content.split('\n')) {
+    if (line.startsWith('@@')) { inHunk = true; continue }
+    if (!inHunk || line.startsWith('\\')) continue
+    if (line.startsWith('+')) newLines.push(line.slice(1))
+    else if (line.startsWith('-')) oldLines.push(line.slice(1))
+    else if (line.startsWith(' ')) { oldLines.push(line.slice(1)); newLines.push(line.slice(1)) }
+  }
+  return { oldContent: oldLines.join('\n'), newContent: newLines.join('\n'), isBinary: false }
 }
 
 export async function fetchRepo(cwd: string): Promise<void> {

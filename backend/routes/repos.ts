@@ -16,7 +16,7 @@ import { existsSync } from 'fs'
 import path from 'path'
 import type { LiveSessionBrowserAuth } from '../live-sessions/auth.js'
 import { requireBrowserAuth } from './require-browser-auth.js'
-import { fetchRepo, repoCommit, repoGraph, repoStatus, SHA_PATTERN } from '../repos/git.js'
+import { fetchRepo, repoCommit, repoFileDiff, repoGraph, repoStatus, SHA_PATTERN } from '../repos/git.js'
 import { StatusCache } from '../repos/status-cache.js'
 import { RepoError, RepoStore } from '../repos/store.js'
 import type { RepoView } from '../../shared/src/repos.js'
@@ -117,6 +117,23 @@ export function registerRepoRoutes({ app, auth, store, liveCwds = () => [], stat
     const sha = String(req.params.sha)
     if (!SHA_PATTERN.test(sha)) throw new RepoError(400, 'invalid_sha', 'sha 格式不对')
     res.json({ commit: await repoCommit(entry.path, sha) })
+  }))
+
+  app.get('/api/dash/repos/:id/commit/:sha/diff', guard(async (req, res) => {
+    const entry = needRepo(req)
+    const sha = String(req.params.sha)
+    const filePath = typeof req.query.path === 'string' ? req.query.path : ''
+    if (!SHA_PATTERN.test(sha)) throw new RepoError(400, 'invalid_sha', 'sha 格式不对')
+    if (!filePath || filePath.length > 4096 || filePath.includes('\0')) throw new RepoError(400, 'invalid_path', '文件路径无效')
+    try {
+      res.json({ diff: await repoFileDiff(entry.path, sha, filePath) })
+    } catch (error) {
+      if (error instanceof Error && error.message === 'invalid_path') throw new RepoError(400, 'invalid_path', '文件路径无效')
+      if (error instanceof Error && error.message === 'diff_too_large') throw new RepoError(413, 'diff_too_large', '文件差异超过 2 MiB，无法显示')
+      if (error instanceof Error && error.message === 'invalid_sha') throw new RepoError(400, 'invalid_sha', 'sha 格式不对')
+      if (error instanceof Error && error.message === 'ambiguous_path') throw new RepoError(400, 'ambiguous_path', '文件路径对应多个差异')
+      throw error
+    }
   }))
 
   app.post('/api/dash/repos/:id/fetch', write(async (req, res) => {

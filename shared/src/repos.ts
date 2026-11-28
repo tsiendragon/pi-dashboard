@@ -77,3 +77,9 @@ export interface RepoCommitDetail {
   body: string
   files: RepoCommitFile[]
 }
+
+export interface RepoFileDiff {
+  oldContent: string
+  newContent: string
+  isBinary: boolean
+}
