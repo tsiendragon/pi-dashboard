@@ -550,6 +550,20 @@ Get available models (cached for 5 minutes). Queries a running pi process via RP
 
 ---
 
+### ASR context
+
+### Compact Live detail
+
+`GET /api/live-sessions/:processInstanceId?compact=1` and the Android WebSocket `/api/live-sessions/ws?compact=1` omit thinking prose and full tool arguments/outputs, while retaining final prose, tool identity/status and `piOmitted` markers. Request the same endpoints without `compact` to switch to full data. This is a session-level on-demand switch; Web clients continue to use full data.
+
+The Android voice client may send a text frame before audio:
+
+```json
+{ "type": "context", "text": "技术词：API, session, WebSocket; 最近对话…" }
+```
+
+The bridge stores it only for the current WebSocket session and sends it to Qwen as `session.input_audio_transcription.corpus.text`; it is not part of the URL. Maximum retained context is 4,000 characters. The frame is optional and ignored by older bridges.
+
 ### Providers & models
 
 #### `GET /api/model-config/providers`

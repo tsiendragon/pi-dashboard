@@ -49,6 +49,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -99,6 +101,7 @@ internal fun toolArgumentPreview(item: LiveTimelineItem): String {
     }
     val primary = listOf("command", "path", "file_path", "filePath", "pattern", "url", "prompt", "description")
         .firstNotNullOfOrNull { key -> (parsed?.get(key) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } }
+    if (item.toolArgsOmitted) return "参数按需加载"
     val text = primary ?: parsed?.entries?.joinToString(" ") { (key, value) ->
         val shown: String = (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
         "$key=$shown"
@@ -107,7 +110,8 @@ internal fun toolArgumentPreview(item: LiveTimelineItem): String {
 }
 
 private fun toolOutput(item: LiveTimelineItem): String =
-    item.text.trim().takeIf { it.isNotEmpty() && it != "已完成" && it != "执行中…" }.orEmpty()
+    if (item.toolOutputOmitted) "输出按需加载；点顶部「加载完整记录」"
+    else item.text.trim().takeIf { it.isNotEmpty() && it != "已完成" && it != "执行中…" }.orEmpty()
 
 private fun isRunCode(item: LiveTimelineItem) =
     item.toolName?.lowercase()?.let { "run" in it && "code" in it } == true
@@ -120,6 +124,7 @@ internal fun NativeStepCard(
     onOpenUrl: (String) -> Unit,
     showArguments: Boolean = false,
     precedingThinking: List<LiveTimelineItem> = emptyList(),
+    onLoadImages: (() -> Unit)? = null,
     /**
      * Activity view passes this to keep the card compact: a tap opens the full
      * command/output in a dialog instead of expanding an unbounded inline block.
@@ -222,8 +227,8 @@ internal fun NativeStepCard(
                             (precedingThinking.mapNotNull { it.thinking } + listOfNotNull(item.thinking))
                                 .filter { it.isNotEmpty() }.joinToString("\n\n").ifEmpty { null })), "复制整条")
                         if (thinkingText.isNotEmpty()) CopyTextAction(thinkingText, "复制思考")
-                        if (hasCopyableArgs) CopyTextAction(item.toolArgs.orEmpty(), "复制参数")
-                        if (output.isNotEmpty()) CopyTextAction(item.text, "复制输出")
+                        if (hasCopyableArgs && !item.toolArgsOmitted) CopyTextAction(item.toolArgs.orEmpty(), "复制参数")
+                        if (output.isNotEmpty() && !item.toolOutputOmitted) CopyTextAction(item.text, "复制输出")
                     }
                     precedingThinking.forEachIndexed { index, thought ->
                         Text(if (precedingThinking.size == 1) "执行前思考" else "执行前思考 ${index + 1}",
@@ -242,7 +247,7 @@ internal fun NativeStepCard(
                         if (arguments != null || thinkingCount > 0) Text("输出", style = PiType.caption, color = scheme.onSurfaceVariant)
                         MarkdownBody(output, onOpenPath = onOpenPath, onOpenUrl = onOpenUrl, style = codeTextStyle(PiType.mono))
                     }
-                    if (showArguments) item.images.forEachIndexed { index, image -> AttachmentImage(image.data, index) }
+                    if (showArguments) TimelineImages(item, onLoadImages)
                 }
             }
         }
@@ -262,6 +267,7 @@ internal fun NativeMessageCard(
     compactUser: Boolean = false,
     compactAssistant: Boolean = false,
     expandedByDefault: Boolean = false,
+    onLoadImages: (() -> Unit)? = null,
 ) {
     val copy = rememberCopyText()
     val whole = remember(item) { wholeMessageText(item) }
@@ -288,7 +294,7 @@ internal fun NativeMessageCard(
                     Modifier.weight(1f, fill = false).padding(vertical = 7.dp),
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
-                    item.images.forEachIndexed { index, image -> AttachmentImage(image.data, index) }
+                    TimelineImages(item, onLoadImages)
                     if (item.text.isNotBlank()) SelectionContainer {
                         Text(visible + if (long && !expanded) "…" else "",
                             style = PiType.userMessage, color = scheme.onPrimaryContainer)
@@ -340,7 +346,7 @@ internal fun NativeMessageCard(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(Spacing.xs),
             ) {
-                item.images.forEachIndexed { index, image -> AttachmentImage(image.data, index) }
+                TimelineImages(item, onLoadImages)
                 if (item.text.isNotBlank()) SelectionContainer {
                     Text(visible, style = PiType.userMessage, color = scheme.onPrimary)
                 }
@@ -365,14 +371,15 @@ internal fun NativeMessageCard(
     }
 
     if (compactAssistant) {
-        val hasThinking = !item.thinking.isNullOrBlank()
+        val hasThinking = item.thinkingOmitted || !item.thinking.isNullOrBlank()
+        val thinkingText = item.thinking ?: if (item.thinkingOmitted) "思考内容按需加载；点顶部「加载完整记录」" else null
         val hasContent = item.text.isNotBlank() || item.images.isNotEmpty() || item.isError
         var menuOpen by remember(item.id) { mutableStateOf(false) }
         Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             if (hasContent) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                        item.images.forEachIndexed { index, image -> AttachmentImage(image.data, index) }
+                        TimelineImages(item, onLoadImages)
                         if (item.text.isNotBlank()) MarkdownBody(
                             visible + if (long && !expanded) "…" else "",
                             onOpenPath = onOpenPath,
@@ -391,7 +398,7 @@ internal fun NativeMessageCard(
                             if (item.text.isNotBlank()) DropdownMenuItem(
                                 text = { Text("复制正文") }, onClick = { menuOpen = false; copy(item.text) },
                             )
-                            if (hasThinking) DropdownMenuItem(
+                            if (hasThinking && !item.thinkingOmitted) DropdownMenuItem(
                                 text = { Text("复制思考") }, onClick = { menuOpen = false; copy(item.thinking.orEmpty()) },
                             )
                             if (long) DropdownMenuItem(
@@ -420,19 +427,21 @@ internal fun NativeMessageCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(if (showThinking) "收起思考" else "思考", style = PiType.caption, color = scheme.onSurfaceVariant)
-                    Text(item.thinking.orEmpty().lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(160).orEmpty(),
+                    Text(
+                        (thinkingText ?: "").lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(160).orEmpty(),
                         modifier = Modifier.weight(1f).padding(horizontal = Spacing.sm), style = PiType.footnote,
-                        color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                     Icon(if (showThinking) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                         contentDescription = null, modifier = Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
                 }
             }
-            Collapsible(visible = showThinking && item.thinking != null) { item.thinking?.let {
+            Collapsible(visible = showThinking && thinkingText != null) { thinkingText?.let {
                 SelectionContainer {
                     Column {
                         Text(it, style = PiType.monoMicro, color = scheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = Spacing.sm))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                        if (!item.thinkingOmitted) FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                             if (!hasContent) CopyTextAction(whole, "复制整条消息")
                             CopyTextAction(it, "复制思考")
                         }
@@ -444,7 +453,7 @@ internal fun NativeMessageCard(
     }
 
     Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-        item.images.forEachIndexed { index, image -> AttachmentImage(image.data, index) }
+        TimelineImages(item, onLoadImages)
         if (item.text.isNotBlank()) {
             MarkdownBody(
                 visible,
@@ -457,7 +466,7 @@ internal fun NativeMessageCard(
         if (item.isError && item.text.isBlank()) Text("出错了", style = PiType.meta, color = scheme.error)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             if (whole.isNotEmpty()) CopyTextAction(whole, "复制整条消息")
-            if (!item.thinking.isNullOrBlank()) {
+            if (item.thinkingOmitted || !item.thinking.isNullOrBlank()) {
                 MetaAction(if (showThinking) "收起思考" else "思考", { showThinking = !showThinking })
             }
             if (item.text.isNotBlank()) {
@@ -466,15 +475,43 @@ internal fun NativeMessageCard(
                 if (onAnnotate != null) MetaAction("批注", { onAnnotate(item) }, enabled)
             }
         }
-        Collapsible(visible = showThinking && item.thinking != null) { item.thinking?.let {
+        val thinkingText = item.thinking ?: if (item.thinkingOmitted) "思考内容按需加载；点顶部「加载完整记录」" else null
+        Collapsible(visible = showThinking && thinkingText != null) { thinkingText?.let {
             SelectionContainer {
                 Column {
                     Text(it, style = PiType.monoMicro, color = scheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = Spacing.sm))
-                    CopyTextAction(it, "复制思考")
+                    if (!item.thinkingOmitted) CopyTextAction(it, "复制思考")
                 }
             }
         } }
+    }
+}
+
+@Composable
+private fun TimelineImages(item: LiveTimelineItem, onLoadImages: (() -> Unit)?) {
+    item.images.forEachIndexed { index, image ->
+        if (item.imagesOmitted || image.data.isEmpty()) OmittedImage(index, onLoadImages)
+        else AttachmentImage(image.data, index)
+    }
+}
+
+@Composable
+private fun OmittedImage(index: Int, onLoadImages: (() -> Unit)?) {
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        Modifier.size(160.dp).clip(RoundedCornerShape(10.dp))
+            .background(scheme.surfaceVariant.copy(alpha = Tints.Block))
+            .clickable(enabled = onLoadImages != null) { onLoadImages?.invoke() }
+            .padding(Spacing.sm),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            "图片已省略，点按加载",
+            style = PiType.caption,
+            color = if (onLoadImages != null) scheme.primary else scheme.onSurfaceVariant,
+            modifier = Modifier.semantics { contentDescription = "附件 ${index + 1}，图片已省略，点按加载" },
+        )
     }
 }
 
@@ -507,6 +544,7 @@ internal fun NativeStepGroup(
     group: TranscriptRow.Steps,
     onOpenPath: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onLoadImages: (() -> Unit)? = null,
 ) {
     var open by remember(group.id) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
@@ -552,7 +590,7 @@ internal fun NativeStepGroup(
         if (open) Column(Modifier.fillMaxWidth().padding(start = Spacing.md)) {
             group.items.forEachIndexed { index, item ->
                 if (index > 0) InsetSeparator(inset = 0.dp)
-                NativeStepCard(item, onOpenPath, onOpenUrl)
+                NativeStepCard(item, onOpenPath, onOpenUrl, onLoadImages = onLoadImages)
             }
         }
     }
@@ -576,13 +614,14 @@ internal fun NativeTimelineRow(
     compactUser: Boolean = false,
     compactAssistant: Boolean = false,
     expandedByDefault: Boolean = false,
+    onLoadImages: (() -> Unit)? = null,
 ) {
     when (row) {
         is TranscriptRow.Single -> {
             val item = row.item
-            if (isToolItem(item)) NativeStepCard(item, onOpenPath, onOpenUrl)
-            else NativeMessageCard(item, onOpenPath, onOpenUrl, onFork, enabled, onQuote, onAnnotate, compactUser, compactAssistant, expandedByDefault)
+            if (isToolItem(item)) NativeStepCard(item, onOpenPath, onOpenUrl, onLoadImages = onLoadImages)
+            else NativeMessageCard(item, onOpenPath, onOpenUrl, onFork, enabled, onQuote, onAnnotate, compactUser, compactAssistant, expandedByDefault, onLoadImages)
         }
-        is TranscriptRow.Steps -> NativeStepGroup(row, onOpenPath, onOpenUrl)
+        is TranscriptRow.Steps -> NativeStepGroup(row, onOpenPath, onOpenUrl, onLoadImages)
     }
 }
