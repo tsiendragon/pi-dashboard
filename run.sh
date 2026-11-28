@@ -49,7 +49,13 @@ fi
 # It shares the server's process group, so the usual Ctrl-C / stop signal
 # takes both down together.
 LARK_RUN_DIR="$HOME/.pi/agent/run/pi-dashboard"
-if [[ "${PI_LARK_GATEWAY:-on}" != "off" && -f "$LARK_RUN_DIR/lark-accounts.json" ]]; then
+# Settings → Lark has an on/off switch (`enabled` in the accounts file). Honour it here
+# too, so a dashboard reboot does not resurrect a gateway the user switched off.
+lark_enabled=off
+if [[ -f "$LARK_RUN_DIR/lark-accounts.json" ]]; then
+  lark_enabled="$(node -e 'try{process.stdout.write(require(process.argv[1]).enabled===false?"off":"on")}catch{process.stdout.write("off")}' "$LARK_RUN_DIR/lark-accounts.json" 2>/dev/null || echo off)"
+fi
+if [[ "${PI_LARK_GATEWAY:-on}" != "off" && "$lark_enabled" == "on" ]]; then
   LARK_GW_LOG="${LARK_GW_LOG:-$HOME/.pi/logs/lark-gateway.log}"
   # Take over from a previous instance so the single-instance lock is free.
   if [[ -f "$LARK_RUN_DIR/lark-gateway.lock" ]]; then
@@ -65,7 +71,7 @@ if [[ "${PI_LARK_GATEWAY:-on}" != "off" && -f "$LARK_RUN_DIR/lark-accounts.json"
   ./node_modules/.bin/tsx channels/lark/src/index.ts >>"$LARK_GW_LOG" 2>&1 &
   echo "[pi-dashboard] Lark gateway pid $!"
 else
-  echo "[pi-dashboard] Lark gateway skipped (no account config or PI_LARK_GATEWAY=off)"
+  echo "[pi-dashboard] Lark gateway skipped (off in settings, no account config, or PI_LARK_GATEWAY=off)"
 fi
 
 # WASM blast-radius flags (SDK-migration slice 8): launch-time V8 isolate flags

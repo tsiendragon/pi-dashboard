@@ -54,3 +54,6 @@ plugins/research-workspace
 
 # JVM 堆转储（排查崩溃时临时产生，体积可达数百 MB）
 *.hprof
+
+# 本机 provider/model 关联表：不进仓库，避免泄漏个人环境
+frontend/src/data/ourModels.local.json
