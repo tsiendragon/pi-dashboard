@@ -668,6 +668,25 @@ class LivePiRepository(
         if (!isCurrentClient(id, api)) throw IOException("机器配置已更改，请先核对原机器的操作结果")
         _organization.update { it + (id to (it[id] ?: LiveOrganization()).copy(groups = groups, loaded = true, error = null)) }
     }
+    suspend fun renameGroup(id: String, groupId: String, name: String): Result<Unit> = mutation {
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty() && trimmed.length <= 120) { "分组名需为 1–120 个字符" }
+        val api = client(id)
+        val groups = api.renameGroup(groupId, trimmed)
+        if (!isCurrentClient(id, api)) throw IOException("机器配置已更改，请先核对原机器的操作结果")
+        _organization.update { it + (id to (it[id] ?: LiveOrganization()).copy(groups = groups, loaded = true, error = null)) }
+    }
+    /**
+     * Deletes one group. Sessions are never deleted: the server drops the group and its
+     * members simply become ungrouped, so membership lives only in [LiveGroup.sessionIds]
+     * and adopting the returned group list is enough.
+     */
+    suspend fun deleteGroup(id: String, groupId: String): Result<Unit> = mutation {
+        val api = client(id)
+        val groups = api.deleteGroup(groupId)
+        if (!isCurrentClient(id, api)) throw IOException("机器配置已更改，请先核对原机器的操作结果")
+        _organization.update { it + (id to (it[id] ?: LiveOrganization()).copy(groups = groups, loaded = true, error = null)) }
+    }
     suspend fun moveSession(key: SessionKey, direction: SessionMove): Result<Unit> = mutation(key) {
         val api = client(key.backendId)
         // Refresh immediately before writing the whole order, retaining unknown ids.

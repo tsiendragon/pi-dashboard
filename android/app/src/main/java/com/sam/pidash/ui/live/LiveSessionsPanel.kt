@@ -340,20 +340,30 @@ fun LiveSessionsPanel(repo: PiDashRepository, backendId: String, onOpen: (Sessio
     )
     }
     }
-    if (managing) AlertDialog(shape = Radii.sheet, onDismissRequest = { if (!groupBusy) managing = false }, title = { Text("本机分组", style = PiType.pageTitle) }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            org.groups.forEach { Text("${it.name} · ${it.sessionIds.size} 个会话") }
-            Text("与网页共用分组和排序。点击会话右侧「分组」可移动；重命名、合并、删除和拖动排序暂用网页。", style = PiType.subhead)
-            OutlinedTextField(groupName, { groupName = it }, label = { Text("新分组名") }, enabled = !groupBusy)
-            groupError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        }
-    }, confirmButton = { TextButton(enabled = !groupBusy && groupName.isNotBlank(), onClick = {
-        groupBusy = true; groupError = null
-        scope.launch {
-            repo.live.createGroup(backendId, groupName).fold(onSuccess = { groupName = "" }, onFailure = { groupError = it.message })
-            groupBusy = false
-        }
-    }) { Text(if (groupBusy) "提交中…" else "新建分组") } }, dismissButton = { TextButton(enabled = !groupBusy, onClick = { managing = false }) { Text("关闭") } })
+    if (managing) {
+        LiveGroupsDialog(
+            groups = org.groups,
+            groupName = groupName,
+            busy = groupBusy,
+            error = groupError,
+            onGroupNameChange = { groupName = it },
+            onBusyChange = { groupBusy = it },
+            onErrorChange = { groupError = it },
+            onCreate = {
+                groupBusy = true; groupError = null
+                scope.launch {
+                    repo.live.createGroup(backendId, groupName).fold(
+                        onSuccess = { groupName = "" },
+                        onFailure = { groupError = it.message },
+                    )
+                    groupBusy = false
+                }
+            },
+            onRename = { groupId, name -> repo.live.renameGroup(backendId, groupId, name) },
+            onDelete = { groupId -> repo.live.deleteGroup(backendId, groupId) },
+            onDismiss = { groupError = null; managing = false },
+        )
+    }
     moving?.let { row -> AlertDialog(shape = Radii.sheet, onDismissRequest = { if (!groupBusy) moving = null }, title = { Text("移动「${row.summary.title}」", style = PiType.pageTitle) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             TextButton(enabled = !groupBusy, onClick = { move(row, null) }) { Text("未分组") }

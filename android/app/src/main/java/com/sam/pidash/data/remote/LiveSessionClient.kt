@@ -313,6 +313,16 @@ class LiveSessionClient(
     }
     suspend fun createGroup(name: String): List<LiveGroup> = decodeGroups(
         post("/api/live-session-groups", buildJsonObject { put("name", name) }))
+    /** Renames an existing group; the server trims and caps the name at 120 characters. */
+    suspend fun renameGroup(groupId: String, name: String): List<LiveGroup> = withContext(Dispatchers.IO) {
+        require(groupId.matches(Regex("[A-Za-z0-9_-]{1,160}"))) { "无效分组标识" }
+        decodeGroups(execute(request("/api/live-session-groups/$groupId", "PATCH", buildJsonObject { put("name", name) })))
+    }
+    /** Deletes a group; its sessions survive and fall back to the ungrouped list. */
+    suspend fun deleteGroup(groupId: String): List<LiveGroup> = withContext(Dispatchers.IO) {
+        require(groupId.matches(Regex("[A-Za-z0-9_-]{1,160}"))) { "无效分组标识" }
+        decodeGroups(execute(request("/api/live-session-groups/$groupId", "DELETE")))
+    }
     suspend fun moveGroup(process: String, groupId: String, removeSessionId: String? = null): List<LiveGroup> = withContext(Dispatchers.IO) {
         require(groupId.matches(Regex("[A-Za-z0-9_-]{1,160}"))) { "无效分组标识" }
         val path = "/api/live-session-groups/$groupId/members"
