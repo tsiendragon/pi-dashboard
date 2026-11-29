@@ -118,10 +118,11 @@ live session 走的是另一条链：`~/.pi/dashboard.json` 的 `liveSessions.la
 缺少 fork 增补的导出（例如 `pi-ai` 的 `retryDelayMs`），混装会让 backend 在导入时直接报
 `does not provide an export named ...`。`npm install` / `npm ci` 需要能访问 GitHub Release 资产。
 
-> **现状（尚未同步）**：宿主 Release 已到 `v1.6.1-tsien.1`，但仓库 `package.json` 里那 6 个 tgz 仍钉在
-> `v0.85.1-tsien.1`。要跟上 1.6.1，除了把 URL 换成带资产 hash 的新名，还得补 3 个新的内部依赖
-> （`pi-schema`、`pi-codemode`、`pi-mcp`：`chord` / `pi-ai` / `pi-coding-agent` 用精确版本引用它们），
-> 然后跑 `npm install` + `npm run typecheck` + `npm test` 验收——不能只改 `PI_RELEASE_TAG`。
+> **现状（2026-11-29 已同步）**：宿主与 backend 依赖均已对齐到 **`v1.7.0-tsien.1`**。
+> `package.json` 里 `@earendil-works/*` 共 **9 个包**（原 6 个 + 3 个内部依赖 `pi-schema`、
+> `pi-codemode`、`pi-mcp`——`chord` / `pi-ai` / `pi-coding-agent` 用精确版本引用它们，缺一不可），
+> 全部以 `pitsien` Release 的带资产 hash URL 钉定。升级步骤：改这 9 个 URL → `npm install` →
+> `npm run typecheck:backend` + `npm test` 验收，不能只改 `PI_RELEASE_TAG`。
 
 ---
 

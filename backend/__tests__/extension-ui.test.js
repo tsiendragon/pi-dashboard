@@ -18,7 +18,17 @@ import { EventEmitter } from 'events'
 // ── Mocks must be declared before the module under test is imported ──────────
 
 // child_process – prevent PiProcess from spawning anything
-vi.mock('child_process', () => ({ spawn: vi.fn(), execSync: vi.fn(() => ''), exec: vi.fn((cmd, opts, cb) => { if (typeof opts === 'function') { cb = opts } cb(null, { stdout: '', stderr: '' }) }) }))
+vi.mock('child_process', () => ({
+  spawn: vi.fn(),
+  execSync: vi.fn(() => ''),
+  exec: vi.fn((cmd, opts, cb) => { if (typeof opts === 'function') { cb = opts } cb(null, { stdout: '', stderr: '' }) }),
+  // machine-load.ts does promisify(execFile), so the mock must expose a
+  // callback-style execFile; promisify() then resolves { stdout, stderr }.
+  execFile: vi.fn((cmd, args, opts, cb) => {
+    if (typeof args === 'function') { cb = args } else if (typeof opts === 'function') { cb = opts }
+    if (typeof cb === 'function') cb(null, { stdout: '', stderr: '' })
+  }),
+}))
 
 // node-pty – pty-manager imports this; stub it out entirely
 vi.mock('node-pty', () => ({
