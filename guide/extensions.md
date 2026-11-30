@@ -133,6 +133,56 @@ node scripts/pi-extension-sync.mjs --config config/extensions.standalone.json --
 
 ---
 
+## 5.1 `pi-tsien-context-slim`：改写模型看到的上下文（默认安装，行为影响最大）
+
+这个扩展不做 UI，它挂了 `context` / `tool_result` / `tool_call` 三个钩子，**直接改写发给模型的上下文**。
+因为它会改变 agent 的判断依据，出问题时症状往往表现为「模型犯傻」，而不是报错，所以单独说明。
+
+### 它做三件事
+
+1. **工具输出外包（`tool_result`）**：超过阈值（默认 3000 字符）的输出按内容 hash 落盘到
+   `<agent dir>/tool-output/<sessionId>/`，上下文里只留「摘要 + 全文路径」；摘要按内容 hash 缓存，
+   同一内容永远复用第一次的摘要（否则前缀缓存会失效）。有小模型摘要和程序截取两条路径。
+2. **历史思考剥离（`context`）**：清掉较早历史里 assistant 的 `thinking` / `reasoning` 内容，省 token。
+   **默认保留最近 1 轮**——否则模型下一轮只看到工具调用、看不到上一轮为什么那样调工具。
+3. **主会话执行约束（`tool_call`）**：拦截「主 agent 亲自做本该委派的事」，例如超长的 `run_code`、
+   直接改代码文件、主会话自己检索文献、频繁轮询子代理进度。**只作用于主会话**，子代理进程不拦。
+
+### 关键开关
+
+全部走环境文件（`<agent dir>/dashboard.env`），不写在扩展自己的 JSON 里。
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `PI_SLIM_KEEP_REASONING_TURNS` | 历史里保留最近 N 轮 assistant 思考；`0` = 全剥（旧行为） | `1` |
+| `PI_SLIM_STRIP_REASONING` | 设为 `0` 则**完全不剥**思考（所有轮次都保留） | 开（剥离） |
+| `PI_SLIM_TOOL_OUTPUT` | 设为 `0` 关闭工具输出外包（全部） | 开 |
+| `PI_SLIM_HISTORY` | 设为 `0` 只关历史消息外包，新输出仍外包 | 开 |
+| `PI_SLIM_THRESHOLD` | 外包阈值（字符） | `3000` |
+| `PI_SLIM_LLM_SUMMARY` | 设为 `0` 只用程序截取，不调小模型 | 开 |
+| `PI_SLIM_BLOCK_CODE` / `PI_SLIM_BLOCK_RUN_CODE` / `PI_SLIM_BLOCK_WEB` | 设为 `0` 分别关掉「拦主会话改代码 / 跑长脚本 / 自己检索文献」 | 全开（拦） |
+| `PI_SLIM_CODE_EDIT_MIN` / `PI_SLIM_RUN_CODE_MIN` | 触发拦截的字符下限 | `400` / `500` |
+| `PI_SLIM_POLL_INTERVAL` | 子代理进度轮询节流窗口（秒），`0` 关闭 | `90` |
+| `PI_SLIM_EXCLUDE` / `PI_SLIM_INCLUDE` | 逗号分隔的工具名，从不外包 / 强制外包 | 默认排除 `read`/`edit`/`write`/`rtk_configure`/`compact_context` |
+| `PI_SLIM_OUT_DIR` | 覆盖外包落盘目录（调试用） | `<agent dir>/tool-output/<sessionId>` |
+| `PI_SLIM_SUMMARY_MODEL` / `PI_SLIM_SUMMARY_BASE_URL` | 摘要用小模型与端点 | `deepseek-v4.1-flash` / DashScope 兼容端点 |
+| `DASHSCOPE_API_KEY` | 小模型摘要所需；**缺失时自动退回程序截取**，不报错 | 无 |
+
+完整变量表见 [config.md §2.2](config.md#22-完整变量表)。
+
+### 排查提示
+
+- **摘要里出现「无关键信息」不是 bug**：说明这段输出对小模型确实没提炼出要点，全文仍在上面的路径里，
+  需要细节就 `read` 那个 `.log`（带 `offset`/`limit`），**不要凭摘要猜数值或报错原因**。
+- **模型不了解上一轮为什么那么调工具**：先确认 `PI_SLIM_KEEP_REASONING_TURNS` 没被设成 `0`。
+  注意跨 provider 差异：Anthropic 分支**从不剥离**；其它 provider 才走这条逻辑。
+- **主会话不让 agent 自己干活**：这是第 3 条钩子的设计意图，不是权限问题。按拦截信息里给的
+  委派模板改派子代理，或把对应 `PI_SLIM_BLOCK_*` 设成 `0` 关掉。
+- **改了源码怎么生效**：扩展是 `src/index.ts` 直载，改完在会话里 `/reload` 即可；
+  已跑着的会话要各自 reload，dashboard 服务不用重启。
+
+---
+
 ## 6. 避免重复加载
 
 如果机器上仍有旧的独立副本，先停用，否则会同时加载两份、命令显示成 `/git-graph:1`、`/git-graph:2`：
@@ -193,6 +243,7 @@ node scripts/pi-extension-sync.mjs --config config/extensions.standalone.json --
 | 成本 / 耗时与轨迹分析 | `pi-tsien-trajectory-recorder`、`pi-tsien-usage-analytics` | 对应图表无数据 |
 | Jobs 定时任务 | `pi-tsien-schedule` | 页面用不了 |
 | 工具结果过滤与 digest | `pi-tsien-rtk-fork`（`tool_result` 钩子的唯一入口） | 过滤不生效，行为等同于不改写 |
+| 上下文瘦身（工具输出外包 / 历史思考剥离 / 主会话执行约束） | `pi-tsien-context-slim` | 不报错，但行为全变：大输出全文灌进上下文、旧思考不再剥离、主会话也不再被拦；dashboard 不展示也不校验这部分，只能看上下文体积和轨迹判断 |
 
 版本口径：扩展伞形包当前 `0.1.0`（tag `v0.1.0`）。dashboard **不锁扩展版本**——它不 import 扩展代码，
 只在运行时用 `PI_SCRIPT` 起 `pi` 子进程，所以版本不一致不会在安装阶段报错，只在功能上暴露。
